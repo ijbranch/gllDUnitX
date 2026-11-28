@@ -575,6 +575,15 @@ type
     [Test]
     procedure LoggingIsNotALeakAcrossSetupAndTearDown;
     /// <summary>
+    ///   Proves that memory a test allocated and someone else freed inside a runner bracket (40 simulated bytes, freed
+    ///   by a logger as the test logs) does not make the test leak: the runner's net is then negative, and subtracting
+    ///   it reported the 40 bytes as the test's leak.  A server thread freeing its connection while the runner builds
+    ///   the result did the same in TaurusTLS's suite, about one run in four.  The 32 bytes a test keeps beside it are
+    ///   still reported exactly.
+    /// </summary>
+    [Test]
+    procedure MemoryFreedForTheTestInARunnerBracketIsNotALeak;
+    /// <summary>
     ///   Proves that TNameFilter (the command line's --run) matches a fixture name only as a whole name segment:
     ///   naming Unit.TCustomer does not select Unit.TCustomerOrder, and naming a test method selects its test cases,
     ///   including one named from its values (Method(1,2), with no '.').
@@ -1378,6 +1387,12 @@ type
     /// </summary>
     [Test]
     procedure LeaksForReal;
+    /// <summary>
+    ///   Allocates 40 simulated bytes and logs a line, so that TTestMemoryFreeingLogger frees them inside the runner's
+    ///   logging bracket: the test keeps nothing.
+    /// </summary>
+    [Test]
+    procedure HandsItsMemoryToALogger;
   end;
 
   /// <summary>
@@ -2127,6 +2142,25 @@ type
   end;
 
   /// <summary>
+  ///   Frees, in OnLog, the 40 simulated bytes TRunnerPhasedLeakChecks.HandsItsMemoryToALogger allocated: memory the
+  ///   test made, freed by someone else inside a runner bracket, as a server thread of the test can free its
+  ///   connection while the runner builds the test's result.
+  /// </summary>
+  TTestMemoryFreeingLogger = class(TDUnitXNullLogger)
+  protected
+    /// <summary>
+    ///   Subtracts 40 from GFakeAllocated for every message.
+    /// </summary>
+    /// <param name="logType">
+    ///   The message's level; ignored.
+    /// </param>
+    /// <param name="msg">
+    ///   The message text; ignored.
+    /// </param>
+    procedure OnLog(const logType : TLogLevel; const msg : string); override;
+  end;
+
+  /// <summary>
   ///   Cracker class exposing TDUnitXTestRunner's protected ExecuteFixtures to RunFixture.
   /// </summary>
   TRunnerAccess = class(TDUnitXTestRunner);
@@ -2345,6 +2379,12 @@ end;
 procedure TRunnerPhasedLeakChecks.LeaksForReal;
 begin
   Inc(GFakeAllocated, 32);
+end;
+
+procedure TRunnerPhasedLeakChecks.HandsItsMemoryToALogger;
+begin
+  Inc(GFakeAllocated, 40);
+  TDUnitX.CurrentRunner.Status('handed over');
 end;
 
 constructor TRunnerConstructorAndSetupFixture.Create;
@@ -2820,6 +2860,11 @@ begin
 end;
 
 procedure TStateFreeingLogger.OnTeardownTest(const threadId : TThreadID; const Test : ITestInfo);
+begin
+  Dec(GFakeAllocated, 40);
+end;
+
+procedure TTestMemoryFreeingLogger.OnLog(const logType : TLogLevel; const msg : string);
 begin
   Dec(GFakeAllocated, 40);
 end;
@@ -3604,6 +3649,17 @@ begin
   CheckResult(results, 'LogsWhileRunning', TTestResultType.Pass);
   Assert.AreEqual('a status line' + sLineBreak, FindResult(results, 'LogsWhileRunning').Message, False,
     'LogsWhileRunning message: its log, once');
+  CheckResult(results, 'LeaksForReal', TTestResultType.MemoryLeak);
+  Assert.AreEqual('32 bytes were leaked in the test method', FindResult(results, 'LeaksForReal').Message, False,
+    'LeaksForReal message');
+end;
+
+procedure TRunnerBehaviourTests.MemoryFreedForTheTestInARunnerBracketIsNotALeak;
+var
+  results : IRunResults;
+begin
+  results := RunPhasedLeakChecks(['HandsItsMemoryToALogger', 'LeaksForReal'], TTestMemoryFreeingLogger.Create);
+  CheckResult(results, 'HandsItsMemoryToALogger', TTestResultType.Pass);
   CheckResult(results, 'LeaksForReal', TTestResultType.MemoryLeak);
   Assert.AreEqual('32 bytes were leaked in the test method', FindResult(results, 'LeaksForReal').Message, False,
     'LeaksForReal message');

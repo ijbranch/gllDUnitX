@@ -1108,6 +1108,7 @@ var
   LTestMemoryAllocated : Int64;
   LLeaked : Int64;
   LLoggerKept : Int64;
+  LRunnerKept : Int64;
   LMsg : string;
   LMemoryAllocationProvider2 : IMemoryLeakMonitor2;
   testInfo : ITestInfo;
@@ -1130,10 +1131,17 @@ begin
   LLoggerKept := FLoggerCallbackAllocated;
   if LLoggerKept < 0 then
     LLoggerKept := 0;
+  //So is what the runner kept.  A runner bracket measures the whole heap, so when the runner nets negative, someone
+  //freed the test's memory inside it ( a logger, or a thread the test started: a server thread freeing its
+  //connection while the result is built ), and subtracting the negative would report that free as the test's leak.
+  //Upstream clamps the same way ( #578 ).
+  LRunnerKept := FRunnerAllocated;
+  if LRunnerKept < 0 then
+    LRunnerKept := 0;
   if FLeakSpanStarted then
-    LLeaked := FLeakSpanMonitor.TestMemoryAllocated - FRunnerAllocated - LLoggerKept
+    LLeaked := FLeakSpanMonitor.TestMemoryAllocated - LRunnerKept - LLoggerKept
   else
-    LLeaked := LSetUpMemoryAllocated + LTestMemoryAllocated + LTearDownMemoryAllocated - FRunnerAllocated - LLoggerKept;
+    LLeaked := LSetUpMemoryAllocated + LTestMemoryAllocated + LTearDownMemoryAllocated - LRunnerKept - LLoggerKept;
   if (LLeaked <= 0) then
     Exit(True);
 
