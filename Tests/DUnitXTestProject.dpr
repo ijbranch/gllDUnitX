@@ -49,7 +49,11 @@ uses
   DUnitX.Tests.Loggers.Console in 'DUnitX.Tests.Loggers.Console.pas',
   DUnitX.Tests.Loggers.GUI.VCL in 'DUnitX.Tests.Loggers.GUI.VCL.pas',
   GllDUnitX.RtlTaskCaches in '..\Source\Gll\GllDUnitX.RtlTaskCaches.pas',
-  GllDUnitX.Tests.RtlTaskCaches in 'GllDUnitX.Tests.RtlTaskCaches.pas';
+  GllDUnitX.Tests.RtlTaskCaches in 'GllDUnitX.Tests.RtlTaskCaches.pas',
+  GllDUnitX.HeapReading in '..\Source\Gll\GllDUnitX.HeapReading.pas',
+  GllDUnitX.Tests.HeapReading in 'GllDUnitX.Tests.HeapReading.pas',
+  GllDUnitX.LeakTrace in '..\Source\Gll\GllDUnitX.LeakTrace.pas',
+  GllDUnitX.Tests.LeakTrace in 'GllDUnitX.Tests.LeakTrace.pas';
 
 // Named explicitly: this file is DUnitXTestProject.dpr, but the version resource is generated beside the .dproj as
 // DUnitXTest_D13.res, so {$R *.res} would look for a DUnitXTestProject.res that does not exist.

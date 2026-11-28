@@ -584,6 +584,49 @@ type
     [Test]
     procedure MemoryFreedForTheTestInARunnerBracketIsNotALeak;
     /// <summary>
+    ///   Proves that a leak's message carries the leak check's arithmetic after the unchanged standard prefix: the
+    ///   span, the runner's negative total and that it counted as 0, the loggers' total, and the bracket that freed the
+    ///   memory, numbered.  The 3874-byte false leak of 2026-11-29 said only its prefix, and its cause ( span 312, a
+    ///   runner bracket of -3562 ) took hours to find.
+    /// </summary>
+    [Test]
+    procedure LeakMessageShowsTheArithmetic;
+    /// <summary>
+    ///   Proves that the arithmetic names what a logger kept in its per-test callbacks, each callback's bracket marked
+    ///   as a logger's, and a positive runner total unclamped: so a leak the loggers' state explains can be told from
+    ///   the test's own.
+    /// </summary>
+    [Test]
+    procedure LeakMessageShowsTheLoggersBrackets;
+    /// <summary>
+    ///   Proves that the brackets listed stop at the runner's fixed limit and the rest are counted ( "and 2 more" ),
+    ///   so a test that logs a great deal cannot make the runner allocate inside its leak span.
+    /// </summary>
+    [Test]
+    procedure LeakMessageCountsBracketsBeyondItsLimit;
+    /// <summary>
+    ///   Proves that a span monitor that is also an ILeakSpanObserver is told, for each test, that the span opened and
+    ///   then closed, and for a leaking test, after it closed, that it leaked, with the test, its message and the
+    ///   bytes: the hooks the opt-in allocation trace records between and reports on.
+    /// </summary>
+    [Test]
+    procedure LeakSpanObserverIsToldOpenCloseAndLeak;
+    /// <summary>
+    ///   Proves that a small leak in a fixture with no TearDown is reported, on the real heap: there the span ends with
+    ///   the test method, before the runner builds the result ( about 300 bytes, in a runner bracket ), and subtracting
+    ///   that bracket, which the span never saw, hid any leak smaller than it ( a 106-byte leak went unreported,
+    ///   2026-11-29 ).  A test keeping nothing still passes.
+    /// </summary>
+    [Test]
+    procedure SmallLeakWithNoTearDownIsReported;
+    /// <summary>
+    ///   Proves that a small leak in a [TestCase] of a fixture WITH a TearDown is reported, in live blocks: the case's
+    ///   name is made inside a runner bracket and freed before TearDown's reading, so the span nets nothing for it, and
+    ///   discounting the bracket alone hid a leak as large as the name.  A case keeping nothing still passes.
+    /// </summary>
+    [Test]
+    procedure SmallCaseLeakWithTearDownIsReported;
+    /// <summary>
     ///   Proves that TNameFilter (the command line's --run) matches a fixture name only as a whole name segment:
     ///   naming Unit.TCustomer does not select Unit.TCustomerOrder, and naming a test method selects its test cases,
     ///   including one named from its values (Method(1,2), with no '.').
@@ -978,6 +1021,10 @@ end;
 var
   /// <summary>Simulated heap size read by TFakeLeakMonitor; fixtures and loggers add to or subtract from it.</summary>
   GFakeAllocated : Int64;
+  /// <summary>The calls TObservingFakeLeakMonitor received, in order.</summary>
+  GSpanEvents : string;
+  /// <summary>The block TRunnerNoTearDownLeakChecks.KeepsSixtyFour keeps; freed by the test that ran it.</summary>
+  GKeptBlock : Pointer;
   /// <summary>What setup allocated that TGapFreeingLogger frees before the test starts.</summary>
   GSetupGapFree : Int64;
   /// <summary>What the test allocated that TGapFreeingLogger frees before teardown starts.</summary>
@@ -1393,6 +1440,65 @@ type
     /// </summary>
     [Test]
     procedure HandsItsMemoryToALogger;
+    /// <summary>
+    ///   Allocates 72 simulated bytes and logs a line, so that TTestMemoryFreeingLogger frees 40 of them inside the
+    ///   runner's logging bracket: 32 leak, and the runner's -40 is clamped, as in the false leak of 2026-11-29.
+    /// </summary>
+    [Test]
+    procedure LeaksWhileALoggerFreesForIt;
+    /// <summary>
+    ///   Allocates 432 simulated bytes and logs ten lines, so that TTestMemoryFreeingLogger frees 40 in each of ten
+    ///   brackets: 32 leak, and there are more heap-changing brackets than the runner lists.
+    /// </summary>
+    [Test]
+    procedure LeaksAndLogsTenTimes;
+  end;
+
+  /// <summary>
+  ///   Runner fixture with no [Setup] or [TearDown], measured on the real heap by TRealHeapLeakMonitor: the leak span
+  ///   then ends with the test method, before the runner builds the test's result.
+  /// </summary>
+  TRunnerNoTearDownLeakChecks = class
+  public
+    /// <summary>Keeps nothing; must pass.</summary>
+    [Test]
+    procedure KeepsNothing;
+    /// <summary>Keeps a 64-byte block ( GKeptBlock ); must be reported as a leak.</summary>
+    [Test]
+    procedure KeepsSixtyFour;
+    /// <summary>
+    ///   A case that keeps nothing; must pass.  A case's name is built on request, and the runner's copy of it is
+    ///   still alive at the span's last reading when there is no TearDown.
+    /// </summary>
+    /// <param name="AValue">The case's value; ignored.</param>
+    [TestCase('a')]
+    procedure CaseKeepsNothing(const AValue : string);
+    /// <summary>
+    ///   A named case that keeps nothing, takes a Boolean as TaurusTLS's ExceptionStubIsUnavailable does, and raises
+    ///   and handles an exception; must pass.
+    /// </summary>
+    /// <param name="AValue">The case's value; ignored.</param>
+    [NamedTestCase('Enable exception stub', 'True')]
+    procedure NamedCaseKeepsNothing(const AValue : Boolean);
+  end;
+
+  /// <summary>
+  ///   Runner fixture with an empty [TearDown] and [TestCase] tests, measured on the real heap by TRealHeapLeakMonitor:
+  ///   the leak span then ends at TearDown's reading, after the runner has released the case's name.
+  /// </summary>
+  TRunnerTearDownCaseLeakChecks = class
+  public
+    /// <summary>Empty per-test teardown.</summary>
+    [TearDown]
+    procedure TearDown;
+    /// <summary>A case that keeps nothing; must pass.</summary>
+    /// <param name="AValue">The case's value; ignored.</param>
+    [TestCase('a')]
+    procedure CaseKeepsNothing(const AValue : string);
+    /// <summary>A case that keeps a 64-byte block ( GKeptBlock ); must be reported as a leak.</summary>
+    /// <param name="AValue">The case's value; ignored.</param>
+    [TestCase('a')]
+    procedure CaseKeepsABlock(const AValue : string);
   end;
 
   /// <summary>
@@ -1969,6 +2075,64 @@ type
   end;
 
   /// <summary>
+  ///   TFakeLeakMonitor that is also an ILeakSpanObserver, writing each call it receives to GSpanEvents.
+  /// </summary>
+  TObservingFakeLeakMonitor = class(TFakeLeakMonitor, ILeakSpanObserver)
+  public
+    /// <summary>Adds <c>open;</c> to GSpanEvents.</summary>
+    procedure LeakSpanOpened;
+    /// <summary>Adds <c>close;</c> to GSpanEvents.</summary>
+    procedure LeakSpanClosed;
+    /// <summary>Adds <c>leak &lt;test&gt; &lt;bytes&gt; &lt;message prefix&gt;;</c> to GSpanEvents.</summary>
+    /// <param name="test">The leaking test.</param>
+    /// <param name="message">Its leak message; the part before the arithmetic is recorded.</param>
+    /// <param name="leakedBytes">The bytes reported.</param>
+    procedure LeakReported(const test : ITestInfo; const message : string; const leakedBytes : Int64);
+  end;
+
+  /// <summary>
+  ///   Leak monitor over the real heap ( the RTL memory manager's state ), so what the runner itself allocates, which no
+  ///   fake can see, is measured.
+  /// </summary>
+  TRealHeapLeakMonitor = class(TInterfacedObject, IMemoryLeakMonitor)
+  private
+    /// <summary>Live blocks before setup.</summary>
+    FPreSetup : Int64;
+    /// <summary>Live blocks after setup.</summary>
+    FPostSetup : Int64;
+    /// <summary>Live blocks before the test.</summary>
+    FPreTest : Int64;
+    /// <summary>Live blocks after the test.</summary>
+    FPostTest : Int64;
+    /// <summary>Live blocks before teardown.</summary>
+    FPreTearDown : Int64;
+    /// <summary>Live blocks after teardown.</summary>
+    FPostTearDown : Int64;
+  public
+    /// <summary>Records the live blocks before setup.</summary>
+    procedure PreSetup;
+    /// <summary>Records the live blocks after setup.</summary>
+    procedure PostSetUp;
+    /// <summary>Records the live blocks before the test.</summary>
+    procedure PreTest;
+    /// <summary>Records the live blocks after the test.</summary>
+    procedure PostTest;
+    /// <summary>Records the live blocks before teardown.</summary>
+    procedure PreTearDown;
+    /// <summary>Records the live blocks after teardown.</summary>
+    procedure PostTearDown;
+    /// <summary>Growth across setup.</summary>
+    /// <returns>Post-setup minus pre-setup blocks.</returns>
+    function SetUpMemoryAllocated : Int64;
+    /// <summary>Growth across teardown.</summary>
+    /// <returns>Post-teardown minus pre-teardown blocks.</returns>
+    function TearDownMemoryAllocated : Int64;
+    /// <summary>Growth across the test.</summary>
+    /// <returns>Post-test minus pre-test blocks.</returns>
+    function TestMemoryAllocated : Int64;
+  end;
+
+  /// <summary>
   ///   Leak monitor that fails a test, from PostTest, when GMonitorEvents grew since PreTest (as upstream #597's monitor
   ///   fails a test that showed a dialog).  It measures no memory.
   /// </summary>
@@ -2385,6 +2549,21 @@ procedure TRunnerPhasedLeakChecks.HandsItsMemoryToALogger;
 begin
   Inc(GFakeAllocated, 40);
   TDUnitX.CurrentRunner.Status('handed over');
+end;
+
+procedure TRunnerPhasedLeakChecks.LeaksWhileALoggerFreesForIt;
+begin
+  Inc(GFakeAllocated, 72);
+  TDUnitX.CurrentRunner.Status('handed some over');
+end;
+
+procedure TRunnerPhasedLeakChecks.LeaksAndLogsTenTimes;
+var
+  i : Integer;
+begin
+  Inc(GFakeAllocated, 432);
+  for i := 1 to 10 do
+    TDUnitX.CurrentRunner.Status('handed some over');
 end;
 
 constructor TRunnerConstructorAndSetupFixture.Create;
@@ -2815,6 +2994,163 @@ end;
 function TFakeLeakMonitor.TestMemoryAllocated : Int64;
 begin
   Result := FPostTest - FPreTest;
+end;
+
+var
+  //The memory manager the counting one forwards to while it is installed.
+  GCountedInner : TMemoryManagerEx;
+  //Blocks allocated minus blocks freed while the counting memory manager is installed.
+  GCountedBlocks : Int64;
+
+//Counting GetMem: forwards, and counts one block more.
+function CountedGetMem(Size : NativeInt) : Pointer;
+begin
+  Result := GCountedInner.GetMem(Size);
+  if Assigned(Result) then
+    AtomicIncrement(GCountedBlocks);
+end;
+
+//Counting FreeMem: forwards, and counts one block fewer.
+function CountedFreeMem(P : Pointer) : Integer;
+begin
+  Result := GCountedInner.FreeMem(P);
+  if Result = 0 then
+    AtomicDecrement(GCountedBlocks);
+end;
+
+//Counting AllocMem: forwards, and counts one block more.
+function CountedAllocMem(Size : NativeInt) : Pointer;
+begin
+  Result := GCountedInner.AllocMem(Size);
+  if Assigned(Result) then
+    AtomicIncrement(GCountedBlocks);
+end;
+
+//Installs the counting memory manager.
+procedure StartCountingBlocks;
+var
+  counting : TMemoryManagerEx;
+begin
+  GetMemoryManager(GCountedInner);
+  GCountedBlocks := 0;
+  counting := GCountedInner;
+  counting.GetMem := CountedGetMem;
+  counting.FreeMem := CountedFreeMem;
+  counting.AllocMem := CountedAllocMem;
+  SetMemoryManager(counting);
+end;
+
+//Puts the saved memory manager back.
+procedure StopCountingBlocks;
+begin
+  SetMemoryManager(GCountedInner);
+end;
+
+//The real heap's live blocks, as the counting memory manager sees them; a block, not a byte, is the unit.
+function RealHeapAllocated : Int64;
+begin
+  Result := GCountedBlocks;
+end;
+
+procedure TRealHeapLeakMonitor.PreSetup;
+begin
+  FPreSetup := RealHeapAllocated;
+end;
+
+procedure TRealHeapLeakMonitor.PostSetUp;
+begin
+  FPostSetup := RealHeapAllocated;
+end;
+
+procedure TRealHeapLeakMonitor.PreTest;
+begin
+  FPreTest := RealHeapAllocated;
+end;
+
+procedure TRealHeapLeakMonitor.PostTest;
+begin
+  FPostTest := RealHeapAllocated;
+end;
+
+procedure TRealHeapLeakMonitor.PreTearDown;
+begin
+  FPreTearDown := RealHeapAllocated;
+end;
+
+procedure TRealHeapLeakMonitor.PostTearDown;
+begin
+  FPostTearDown := RealHeapAllocated;
+end;
+
+function TRealHeapLeakMonitor.SetUpMemoryAllocated : Int64;
+begin
+  Result := FPostSetup - FPreSetup;
+end;
+
+function TRealHeapLeakMonitor.TearDownMemoryAllocated : Int64;
+begin
+  Result := FPostTearDown - FPreTearDown;
+end;
+
+function TRealHeapLeakMonitor.TestMemoryAllocated : Int64;
+begin
+  Result := FPostTest - FPreTest;
+end;
+
+procedure TRunnerNoTearDownLeakChecks.KeepsNothing;
+begin
+end;
+
+procedure TRunnerNoTearDownLeakChecks.KeepsSixtyFour;
+begin
+  GetMem(GKeptBlock, 64);
+end;
+
+procedure TRunnerNoTearDownLeakChecks.CaseKeepsNothing(const AValue : string);
+begin
+end;
+
+procedure TRunnerTearDownCaseLeakChecks.TearDown;
+begin
+end;
+
+procedure TRunnerTearDownCaseLeakChecks.CaseKeepsNothing(const AValue : string);
+begin
+end;
+
+procedure TRunnerTearDownCaseLeakChecks.CaseKeepsABlock(const AValue : string);
+begin
+  GetMem(GKeptBlock, 64);
+end;
+
+procedure TRunnerNoTearDownLeakChecks.NamedCaseKeepsNothing(const AValue : Boolean);
+begin
+  try
+    raise EArgumentException.Create('stub');
+  except
+    on EArgumentException do ;
+  end;
+  Assert.IsTrue(AValue);
+end;
+
+procedure TObservingFakeLeakMonitor.LeakSpanOpened;
+begin
+  GSpanEvents := GSpanEvents + 'open;';
+end;
+
+procedure TObservingFakeLeakMonitor.LeakSpanClosed;
+begin
+  GSpanEvents := GSpanEvents + 'close;';
+end;
+
+procedure TObservingFakeLeakMonitor.LeakReported(const test : ITestInfo; const message : string; const leakedBytes : Int64);
+var
+  prefixEnd : Integer;
+begin
+  prefixEnd := Pos(' (', message);
+  if prefixEnd = 0 then
+    prefixEnd := Length(message) + 1;
+  GSpanEvents := GSpanEvents + Format('leak %s %d %s;', [test.Name, leakedBytes, Copy(message, 1, prefixEnd - 1)]);
 end;
 
 procedure TFakeAllocatingLogger.OnLog(const logType : TLogLevel; const msg : string);
@@ -3602,13 +3938,15 @@ end;
 
 //Runs TRunnerPhasedLeakChecks with the tests named in ATests only, measured by TFakeLeakMonitor over a fresh
 //GFakeAllocated, with ALogger attached.
-function RunPhasedLeakChecks(const ATests : array of string; const ALogger : ITestLogger) : IRunResults;
+function RunPhasedLeakChecks(const ATests : array of string; const ALogger : ITestLogger;
+  const AObserving : boolean = False) : IRunResults;
 var
   fixture : ITestFixture;
   test : ITest;
   testName : string;
 begin
   GFakeAllocated := 0;
+  GSpanEvents := '';
   fixture := BuildFixture(TRunnerPhasedLeakChecks);
   for test in fixture.Tests do
   begin
@@ -3620,7 +3958,10 @@ begin
   TDUnitXServiceLocator.DefaultContainer.RegisterType<IMemoryLeakMonitor>(
     function : IMemoryLeakMonitor
     begin
-      Result := TFakeLeakMonitor.Create;
+      if AObserving then
+        Result := TObservingFakeLeakMonitor.Create
+      else
+        Result := TFakeLeakMonitor.Create;
     end);
   try
     Result := RunFixture(fixture, ALogger);
@@ -3637,7 +3978,8 @@ begin
   results := RunPhasedLeakChecks(['Passes', 'LeaksForReal'], TStateFreeingLogger.Create);
   Assert.AreEqual(
     'TRunnerPhasedLeakChecks.Passes=Pass: ;' +
-    'TRunnerPhasedLeakChecks.LeaksForReal=MemoryLeak: 32 bytes were leaked in the test method;', ResultsText(results),
+    'TRunnerPhasedLeakChecks.LeaksForReal=MemoryLeak: 32 bytes were leaked in the test method (span 72, runner kept 0, ' +
+    'loggers 40; brackets: [1]=40 logger, [3]=40 logger, [6]=-40 logger);', ResultsText(results),
     False, 'the results');
 end;
 
@@ -3650,7 +3992,8 @@ begin
   Assert.AreEqual('a status line' + sLineBreak, FindResult(results, 'LogsWhileRunning').Message, False,
     'LogsWhileRunning message: its log, once');
   CheckResult(results, 'LeaksForReal', TTestResultType.MemoryLeak);
-  Assert.AreEqual('32 bytes were leaked in the test method', FindResult(results, 'LeaksForReal').Message, False,
+  Assert.AreEqual('32 bytes were leaked in the test method (span 32, runner kept 0, loggers 0; brackets: none)',
+    FindResult(results, 'LeaksForReal').Message, False,
     'LeaksForReal message');
 end;
 
@@ -3661,8 +4004,106 @@ begin
   results := RunPhasedLeakChecks(['HandsItsMemoryToALogger', 'LeaksForReal'], TTestMemoryFreeingLogger.Create);
   CheckResult(results, 'HandsItsMemoryToALogger', TTestResultType.Pass);
   CheckResult(results, 'LeaksForReal', TTestResultType.MemoryLeak);
-  Assert.AreEqual('32 bytes were leaked in the test method', FindResult(results, 'LeaksForReal').Message, False,
+  Assert.AreEqual('32 bytes were leaked in the test method (span 32, runner kept 0, loggers 0; brackets: none)',
+    FindResult(results, 'LeaksForReal').Message, False,
     'LeaksForReal message');
+end;
+
+procedure TRunnerBehaviourTests.LeakMessageShowsTheArithmetic;
+var
+  results : IRunResults;
+begin
+  results := RunPhasedLeakChecks(['LeaksWhileALoggerFreesForIt'], TTestMemoryFreeingLogger.Create);
+  CheckResult(results, 'LeaksWhileALoggerFreesForIt', TTestResultType.MemoryLeak);
+  Assert.AreEqual('32 bytes were leaked in the test method (span 32, runner kept -40 counted as 0, loggers 0; ' +
+    'brackets: [4]=-40)', FindResult(results, 'LeaksWhileALoggerFreesForIt').Message, False, 'the message');
+end;
+
+procedure TRunnerBehaviourTests.LeakMessageShowsTheLoggersBrackets;
+var
+  results : IRunResults;
+begin
+  results := RunPhasedLeakChecks(['LeaksForReal'], TStateKeepingLogger.Create);
+  CheckResult(results, 'LeaksForReal', TTestResultType.MemoryLeak);
+  Assert.AreEqual('32 bytes were leaked in the test method (span 152, runner kept 0, loggers 120; ' +
+    'brackets: [1]=40 logger, [3]=40 logger, [6]=40 logger)', FindResult(results, 'LeaksForReal').Message, False,
+    'the message');
+end;
+
+procedure TRunnerBehaviourTests.LeakMessageCountsBracketsBeyondItsLimit;
+var
+  results : IRunResults;
+begin
+  results := RunPhasedLeakChecks(['LeaksAndLogsTenTimes'], TTestMemoryFreeingLogger.Create);
+  CheckResult(results, 'LeaksAndLogsTenTimes', TTestResultType.MemoryLeak);
+  Assert.AreEqual('32 bytes were leaked in the test method (span 32, runner kept -400 counted as 0, loggers 0; ' +
+    'brackets: [4]=-40, [5]=-40, [6]=-40, [7]=-40, [8]=-40, [9]=-40, [10]=-40, [11]=-40 and 2 more)',
+    FindResult(results, 'LeaksAndLogsTenTimes').Message, False, 'the message');
+end;
+
+procedure TRunnerBehaviourTests.LeakSpanObserverIsToldOpenCloseAndLeak;
+var
+  results : IRunResults;
+begin
+  results := RunPhasedLeakChecks(['Passes', 'LeaksForReal'], TDUnitXNullLogger.Create, True);
+  CheckResult(results, 'Passes', TTestResultType.Pass);
+  CheckResult(results, 'LeaksForReal', TTestResultType.MemoryLeak);
+  Assert.AreEqual('open;close;open;close;leak LeaksForReal 32 32 bytes were leaked in the test method;', GSpanEvents,
+    False, 'the observer''s calls, in order');
+end;
+
+//Runs AClass's tests measured in live blocks by TRealHeapLeakMonitor under the counting memory manager, then frees
+//GKeptBlock.
+function RunCountedFixture(const AClass : TClass) : IRunResults;
+var
+  fixture : ITestFixture;
+begin
+  GKeptBlock := nil;
+  TDUnitXServiceLocator.DefaultContainer.RegisterType<IMemoryLeakMonitor>(
+    function : IMemoryLeakMonitor
+    begin
+      Result := TRealHeapLeakMonitor.Create;
+    end);
+  try
+    fixture := BuildFixture(AClass);
+    StartCountingBlocks;
+    try
+      Result := RunFixture(fixture);
+    finally
+      StopCountingBlocks;
+    end;
+  finally
+    //The suite runs with the default monitor; put it back.
+    DUnitX.MemoryLeakMonitor.Default.RegisterDefaultProvider;
+    FreeMem(GKeptBlock);
+  end;
+end;
+
+procedure TRunnerBehaviourTests.SmallCaseLeakWithTearDownIsReported;
+var
+  results : IRunResults;
+begin
+  results := RunCountedFixture(TRunnerTearDownCaseLeakChecks);
+  CheckResult(results, 'CaseKeepsNothing(a)', TTestResultType.Pass);
+  CheckResult(results, 'CaseKeepsABlock(a)', TTestResultType.MemoryLeak);
+  //The unit is a block: the one kept; the name's bracket and its release's both inside the span, netting nothing.
+  Assert.AreEqual('1 bytes were leaked in the test method (span 5, runner kept 4, loggers 0; brackets: [1]=1, [3]=4, ' +
+    '[4]=-1)', FindResult(results, 'CaseKeepsABlock(a)').Message, False, 'the message');
+end;
+
+procedure TRunnerBehaviourTests.SmallLeakWithNoTearDownIsReported;
+var
+  results : IRunResults;
+begin
+  results := RunCountedFixture(TRunnerNoTearDownLeakChecks);
+  CheckResult(results, 'KeepsNothing', TTestResultType.Pass);
+  CheckResult(results, 'CaseKeepsNothing(a)', TTestResultType.Pass);
+  CheckResult(results, 'NamedCaseKeepsNothing.Enable exception stub', TTestResultType.Pass);
+  CheckResult(results, 'KeepsSixtyFour', TTestResultType.MemoryLeak);
+  //The unit is a block here: exactly the one kept, and the result's bracket listed as outside the span.
+  Assert.StartsWith('1 bytes were leaked in the test method (span 1, runner kept 0, loggers 0; brackets: ',
+    FindResult(results, 'KeepsSixtyFour').Message, False, 'the message');
+  Assert.Contains(FindResult(results, 'KeepsSixtyFour').Message, ' outside the span', False, 'the result''s bracket');
 end;
 
 procedure TRunnerBehaviourTests.NameFilterMatchesWholeNameSegments;

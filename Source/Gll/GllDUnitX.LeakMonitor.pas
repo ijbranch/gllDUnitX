@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-11-28 05:20:00 (UTC+11:00 DST)
+  File last update : 2026-11-29 12:00:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -82,6 +82,17 @@ procedure RegisterSettleCheck( const AIsBusy: TFunc<Boolean> );
 /// </exception>
 procedure RegisterFastMM5LeakMonitor;
 
+/// <summary>
+///   Turns the allocation trace on ( <c>GllDUnitX.LeakTrace</c> ) with FastMM5's identification of each surviving
+///   block: a class instance's class, a string's text.  Call before the measured pass; every test the FastMM5 monitor
+///   reports as leaking then has its surviving allocations written to the report file.
+/// </summary>
+/// <param name="AReportFile">The report file; created, or emptied when it exists.</param>
+/// <exception cref="EInvalidOpException">The trace is already enabled.</exception>
+/// <exception cref="EOutOfMemory">The trace's table could not be reserved.</exception>
+/// <exception cref="EFCreateError">The report file could not be created.</exception>
+procedure EnableFastMM5LeakTrace( const AReportFile: string );
+
 const
   /// <summary>
   ///   Workers kept for the whole run by the RTL's <c>TThreadPool.Default</c> ( <c>SetMinWorkerThreads</c>, kept once
@@ -113,8 +124,9 @@ var
 implementation
 
 uses
-  Winapi.Windows, System.Classes, System.Diagnostics, System.Threading, System.Rtti,
-  DUnitX.TestFramework, DUnitX.ServiceLocator, FastMM5, GllDUnitX.RtlTaskCaches;
+  Winapi.Windows, System.Classes, System.Diagnostics, System.Threading, System.Rtti, System.Math,
+  DUnitX.TestFramework, DUnitX.ServiceLocator, FastMM5, GllDUnitX.RtlTaskCaches, GllDUnitX.HeapReading,
+  GllDUnitX.LeakTrace;
 
 var
   /// <summary>
@@ -213,7 +225,7 @@ end;
 
 type
   /// <summary>Measures the bytes FastMM5 has allocated before and after each setup, test and teardown.</summary>
-  TFastMM5LeakMonitor = class( TInterfacedObject, IMemoryLeakMonitor )
+  TFastMM5LeakMonitor = class( TInterfacedObject, IMemoryLeakMonitor, ILeakSpanObserver )
   private
     /// <summary>Allocated bytes before the setup.</summary>
     FPreSetUp: Int64;
@@ -227,6 +239,11 @@ type
     FPreTearDown: Int64;
     /// <summary>Allocated bytes after the teardown.</summary>
     FPostTearDown: Int64;
+    /// <summary>
+    ///   Whether this monitor is a test's leak span with the allocation trace recording, so each <c>PostTest</c> reading
+    ///   snapshots the trace.
+    /// </summary>
+    FTraceOpen: Boolean;
     /// <summary>
     ///   Bytes FastMM5 has allocated now, once pending asynchronous work has settled ( <c>Settle</c> ) and FastMM5's
     ///   pending frees are released, so neither late clean-up nor deferred frees are counted.
@@ -255,13 +272,54 @@ type
     /// <summary>Net bytes the teardown left allocated ( usually negative: it frees what setup made ).</summary>
     /// <returns>Post-teardown minus pre-teardown.</returns>
     function TearDownMemoryAllocated: Int64;
+    /// <summary>The test's leak span opened: starts the allocation trace when it is enabled.</summary>
+    procedure LeakSpanOpened;
+    /// <summary>The test's leak span closed: stops the allocation trace when it is enabled.</summary>
+    procedure LeakSpanClosed;
+    /// <summary>The test was reported as leaking: writes the trace's survivors when the trace is enabled.</summary>
+    /// <param name="test">The leaking test.</param>
+    /// <param name="message">The memory-leak result's message, the report's heading.</param>
+    /// <param name="leakedBytes">The bytes reported as leaked; the message already names them.</param>
+    procedure LeakReported( const test: ITestInfo; const message: string; const leakedBytes: Int64 );
   end;
+
+/// <summary>One FastMM5 reading: pending frees released, then the bytes allocated.</summary>
+/// <returns>The allocated byte count.</returns>
+function ReadFastMM5Heap: Int64;
+begin
+  FastMM_ProcessAllPendingFrees;
+  Result            := FastMM_GetUsageSummary.AllocatedBytes;
+end;
 
 class function TFastMM5LeakMonitor.Allocated: Int64;
 begin
-  Settle;
-  FastMM_ProcessAllPendingFrees;
-  Result := FastMM_GetUsageSummary.AllocatedBytes;
+  // With --leak-steady, two readings that disagree mean another thread is changing the heap under the measurement
+  // ( 2026-11-29: a false leak's back-to-back readings on the main thread differed ): settle and read again, and count
+  // it.  Off, one reading, as before
+  // SettleLimitHits counts measurements: a retry's settle that waits out the limit again is the same measurement
+  var iHitsBefore   := SettleLimitHits;
+  Result            := ReadHeap( ReadFastMM5Heap, Settle, SETTLE_LIMIT_MS );
+  if SettleLimitHits > iHitsBefore + 1 then SettleLimitHits := iHitsBefore + 1;
+end;
+
+procedure TFastMM5LeakMonitor.LeakSpanOpened;
+begin
+  if LeakTraceEnabled then
+  begin
+    LeakTraceStart;
+    FTraceOpen      := True;
+  end;
+end;
+
+procedure TFastMM5LeakMonitor.LeakSpanClosed;
+begin
+  FTraceOpen        := False;
+  if LeakTraceEnabled then LeakTraceStop;
+end;
+
+procedure TFastMM5LeakMonitor.LeakReported( const test: ITestInfo; const message: string; const leakedBytes: Int64 );
+begin
+  if LeakTraceEnabled then WriteLeakTraceReport( test.FullName + ': ' + message );
 end;
 
 procedure TFastMM5LeakMonitor.PreSetup;
@@ -284,6 +342,9 @@ end;
 procedure TFastMM5LeakMonitor.PostTest;
 begin
   FPostTest := Allocated;
+  // The span's reading: the trace keeps what it counted, as the span closes only after the runner has built the
+  // result and released what it held ( 2026-11-29, TaurusTLS: the close-time list hid the 128 bytes a reading counted )
+  if FTraceOpen then LeakTraceSnapshot;
 end;
 
 procedure TFastMM5LeakMonitor.PreTearDown;
@@ -332,6 +393,67 @@ begin
     and ( TRttiSetType( lField.FieldType ).ElementType is TRttiEnumerationType )
     and SameText( TRttiEnumerationType( TRttiSetType( lField.FieldType ).ElementType ).GetNames[ 0 ], 'Created' ) then
     GMonitorStatusOffset := lField.Offset;
+end;
+
+type
+  /// <summary>The header before a long string's text ( System's <c>StrRec</c>, which System does not export ).</summary>
+  TStringHeader = packed record
+{$IFDEF CPU64BITS}
+    /// <summary>Alignment padding on 64-bit.</summary>
+    Padding: Integer;
+{$ENDIF}
+    /// <summary>The string's code page.</summary>
+    CodePage: Word;
+    /// <summary>Bytes per character.</summary>
+    ElemSize: Word;
+    /// <summary>The reference count.</summary>
+    RefCount: Integer;
+    /// <summary>Characters in the string.</summary>
+    Length: Integer;
+  end;
+  /// <summary>Pointer to a string header.</summary>
+  PStringHeader = ^TStringHeader;
+
+/// <summary>
+///   FastMM5's identification of a block for the trace: a class instance's class, or a string's start.  Called by the
+///   trace under its lock while the block is alive, so it only reads the block and allocates nothing.
+/// </summary>
+/// <param name="ABlock">The block.</param>
+/// <param name="ASize">Its requested size.</param>
+/// <param name="AIdentity">Set to what the block is; left <c>likNone</c> when FastMM5 cannot tell.</param>
+procedure ClassifyFastMM5Block( const ABlock: Pointer; const ASize: NativeInt; var AIdentity: TLeakTraceIdentity );
+begin
+  var lClass        := FastMM_DetectClassInstance( ABlock );
+  if Assigned( lClass ) then
+  begin
+    AIdentity.Kind  := likClass;
+    AIdentity.ClassRef := lClass;
+    Exit;
+  end;
+
+  // A string block starts with its header; the text follows it
+  var pHeader       := PStringHeader( ABlock );
+  var pText         := PByte( ABlock ) + SizeOf( TStringHeader );
+  case FastMM_DetectStringData( ABlock, ASize ) of
+    sdtUnicodeString:
+    begin
+      AIdentity.Kind := likString;
+      AIdentity.Length := Min( pHeader.Length, LEAK_TRACE_TEXT_CHARS );
+      Move( pText^, AIdentity.Text[ 0 ], AIdentity.Length * SizeOf( Char ) );
+    end;
+    sdtAnsiString:
+    begin
+      AIdentity.Kind := likAnsiString;
+      AIdentity.Length := Min( pHeader.Length, LEAK_TRACE_TEXT_CHARS );
+      for var i := 0 to AIdentity.Length - 1 do AIdentity.Text[ i ] := Char( PAnsiChar( pText )[ i ] );
+    end;
+  end;
+end;
+
+procedure EnableFastMM5LeakTrace( const AReportFile: string );
+begin
+  LeakTraceClassify := ClassifyFastMM5Block;
+  EnableLeakTrace( AReportFile );
 end;
 
 procedure RegisterFastMM5LeakMonitor;

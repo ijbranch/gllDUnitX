@@ -61,6 +61,12 @@ type
       ///   The active runner of each thread, held weakly; guarded by <c>MonitorEnter</c> on the dictionary itself.
       /// </summary>
       FActiveRunners : TDictionary<TThreadID, IWeakReference<ITestRunner>>;
+  public const
+    /// <summary>
+    ///   Most heap-changing runner brackets a leak message lists per test; a fixed array, so noting one inside the
+    ///   leak span allocates nothing.  Further ones are counted.
+    /// </summary>
+    MAX_BRACKET_NOTES = 8;
   private
     /// <summary>Loggers notified of every step of the run, in the order they were added.</summary>
     FLoggers : TList<ITestLogger>;
@@ -114,6 +120,60 @@ type
     FLeakSpanStarted : boolean;
     /// <summary>Nesting depth of runner-allocation brackets; only the outermost pair measures.</summary>
     FRunnerAllocationDepth : Integer;
+    /// <summary>
+    ///   The span monitor's leak-span observer, when it has one; told when the span opens and closes and when the test
+    ///   is reported as leaking.  nil otherwise.
+    /// </summary>
+    FLeakSpanObserver : ILeakSpanObserver;
+    /// <summary>Whether FLeakSpanObserver has been told the span opened and not yet that it closed.</summary>
+    FLeakSpanObserverOpen : boolean;
+    /// <summary>Outermost runner-allocation brackets measured during the current test, numbered from 1.</summary>
+    FBracketCount : Integer;
+    /// <summary>How many of the FBracketNote arrays' entries the current test has used.</summary>
+    FBracketNoteCount : Integer;
+    /// <summary>Brackets that changed the heap after the FBracketNote arrays were full; counted, not kept.</summary>
+    FBracketNotesDropped : Integer;
+    /// <summary>The number ( from FBracketCount ) of each bracket that changed the heap, for the leak message.</summary>
+    FBracketNoteNumber : array[0..MAX_BRACKET_NOTES - 1] of Integer;
+    /// <summary>What each such bracket changed the heap by, in bytes.</summary>
+    FBracketNoteDelta : array[0..MAX_BRACKET_NOTES - 1] of Int64;
+    /// <summary>Whether each such bracket was a logger's per-test callback.</summary>
+    FBracketNoteLogger : array[0..MAX_BRACKET_NOTES - 1] of boolean;
+    /// <summary>
+    ///   The leak check's arithmetic for a test reported as leaking, appended to its message after the standard prefix:
+    ///   the span ( or each phase ), what the runner and the loggers kept and how much of it was discounted, and each
+    ///   bracket that changed the heap, e.g. <c> (span 312, runner kept -3562 counted as 0, loggers 0; brackets:
+    ///   [2]=-3562)</c>.
+    /// </summary>
+    /// <param name="setUpAllocated">The setup phase's growth, shown when the span was not measured.</param>
+    /// <param name="testAllocated">The test phase's growth, shown when the span was not measured.</param>
+    /// <param name="tearDownAllocated">The teardown phase's growth, shown when the span was not measured.</param>
+    /// <param name="runnerKept">What the runner's brackets kept ( inside the span, when there is one ), before clamping.</param>
+    /// <param name="loggerKept">What the loggers' callbacks kept ( inside the span, when there is one ), before clamping.</param>
+    /// <returns>The breakdown, starting with a space.</returns>
+    function LeakBreakdown(const setUpAllocated, testAllocated, tearDownAllocated, runnerKept, loggerKept : Int64) : string;
+  private
+    /// <summary>FRunnerAllocated when the leak span's baseline was taken.</summary>
+    FSpanRunnerStart : Int64;
+    /// <summary>FRunnerAllocated at the leak span's latest reading.</summary>
+    FSpanRunnerEnd : Int64;
+    /// <summary>FLoggerCallbackAllocated when the leak span's baseline was taken.</summary>
+    FSpanLoggerStart : Int64;
+    /// <summary>FLoggerCallbackAllocated at the leak span's latest reading.</summary>
+    FSpanLoggerEnd : Int64;
+    /// <summary>FBracketCount when the leak span's baseline was taken: brackets numbered above it opened inside the span.</summary>
+    FSpanFirstBracket : Integer;
+    /// <summary>FBracketCount at the leak span's latest reading: brackets numbered above it closed after the span.</summary>
+    FSpanLastBracket : Integer;
+    /// <summary>Tells the leak-span observer, once, that the span has closed.</summary>
+    procedure CloseLeakSpanObserver;
+    /// <summary>
+    ///   Sets FCurrentTestName from the test.  A method of its own, so the compiler's hidden copy of the name ( a case's
+    ///   name is built on request ) is released on return, inside the caller's runner bracket, not when the caller
+    ///   returns, which charged its release to the leak span outside any bracket.
+    /// </summary>
+    /// <param name="test">The test about to run.</param>
+    procedure TakeCurrentTestName(const test : ITest);
     /// <summary>
     ///   Opens a bracket whose allocations are credited to the runner rather than the test; nested brackets are
     ///   measured once, by the outermost pair.
@@ -1109,6 +1169,8 @@ var
   LLeaked : Int64;
   LLoggerKept : Int64;
   LRunnerKept : Int64;
+  LRawLoggerKept : Int64;
+  LRawRunnerKept : Int64;
   LMsg : string;
   LMemoryAllocationProvider2 : IMemoryLeakMonitor2;
   testInfo : ITestInfo;
@@ -1128,14 +1190,24 @@ begin
   //because memory can be freed between the phases (the runner releasing references, another thread
   //finishing), which the sum of the phases would count as leaked.
   //What the loggers' callbacks kept is discounted net of what they freed, and never below nothing.
-  LLoggerKept := FLoggerCallbackAllocated;
+  //GITLAK ( 2026-11-29 ): with a span, only the brackets inside it are discounted.  A bracket after the span's last
+  //reading ( the result, built after the test method when there is no TearDown ) kept memory the span never saw, and
+  //subtracting it hid any smaller leak: a 106-byte leak went unreported beside a 312-byte result.
+  LRawLoggerKept := FLoggerCallbackAllocated;
+  LRawRunnerKept := FRunnerAllocated;
+  if FLeakSpanStarted then
+  begin
+    LRawLoggerKept := FSpanLoggerEnd - FSpanLoggerStart;
+    LRawRunnerKept := FSpanRunnerEnd - FSpanRunnerStart;
+  end;
+  LLoggerKept := LRawLoggerKept;
   if LLoggerKept < 0 then
     LLoggerKept := 0;
   //So is what the runner kept.  A runner bracket measures the whole heap, so when the runner nets negative, someone
   //freed the test's memory inside it ( a logger, or a thread the test started: a server thread freeing its
   //connection while the result is built ), and subtracting the negative would report that free as the test's leak.
   //Upstream clamps the same way ( #578 ).
-  LRunnerKept := FRunnerAllocated;
+  LRunnerKept := LRawRunnerKept;
   if LRunnerKept < 0 then
     LRunnerKept := 0;
   if FLeakSpanStarted then
@@ -1147,6 +1219,11 @@ begin
 
   if memoryAllocationProvider.QueryInterface(IMemoryLeakMonitor2, LMemoryAllocationProvider2) = 0 then
     LMsg := LMemoryAllocationProvider2.GetReport;
+
+  //GITLAK: the arithmetic follows the standard prefix, which suites compare, so a false leak shows its cause (a
+  //negative runner bracket, a logger's state) in the message itself.
+  LMsg := LeakBreakdown(LSetUpMemoryAllocated, LTestMemoryAllocated, LTearDownMemoryAllocated, LRawRunnerKept,
+    LRawLoggerKept) + LMsg;
 
   testInfo := test as ITestInfo;
   if (LTestMemoryAllocated = 0) then
@@ -1170,6 +1247,62 @@ begin
     Result := False;
     LMsg := Format(SSetupTestTeardownBytesLeaked, [LLeaked]) + LMsg;
     errorResult := TDUnitXTestResult.Create(testInfo, TTestResultType.MemoryLeak, LMsg);
+  end;
+
+  if FLeakSpanObserver <> nil then
+    FLeakSpanObserver.LeakReported(testInfo, LMsg, LLeaked);
+end;
+
+//The text of one discounted total: its value, and what it counted as when it was clamped.
+function KeptText(const name : string; const value : Int64) : string;
+begin
+  if value < 0 then
+    Result := Format('%s %d counted as 0', [name, value])
+  else
+    Result := Format('%s %d', [name, value]);
+end;
+
+function TDUnitXTestRunner.LeakBreakdown(const setUpAllocated, testAllocated, tearDownAllocated, runnerKept,
+  loggerKept : Int64) : string;
+var
+  i : Integer;
+  brackets : string;
+begin
+  if FLeakSpanStarted then
+    Result := Format('span %d', [FLeakSpanMonitor.TestMemoryAllocated])
+  else
+    Result := Format('setup %d, test %d, teardown %d', [setUpAllocated, testAllocated, tearDownAllocated]);
+  Result := Result + ', ' + KeptText('runner kept', runnerKept) + ', ' + KeptText('loggers', loggerKept);
+
+  brackets := '';
+  for i := 0 to FBracketNoteCount - 1 do
+  begin
+    if brackets <> '' then
+      brackets := brackets + ', ';
+    brackets := brackets + Format('[%d]=%d', [FBracketNoteNumber[i], FBracketNoteDelta[i]]);
+    if FBracketNoteLogger[i] then
+      brackets := brackets + ' logger';
+    if FLeakSpanStarted and ((FBracketNoteNumber[i] <= FSpanFirstBracket) or (FBracketNoteNumber[i] > FSpanLastBracket)) then
+      brackets := brackets + ' outside the span';
+  end;
+  if brackets = '' then
+    brackets := 'none';
+  if FBracketNotesDropped > 0 then
+    brackets := brackets + Format(' and %d more', [FBracketNotesDropped]);
+  Result := ' (' + Result + '; brackets: ' + brackets + ')';
+end;
+
+procedure TDUnitXTestRunner.TakeCurrentTestName(const test : ITest);
+begin
+  FCurrentTestName := test.Name;
+end;
+
+procedure TDUnitXTestRunner.CloseLeakSpanObserver;
+begin
+  if FLeakSpanObserverOpen then
+  begin
+    FLeakSpanObserverOpen := False;
+    FLeakSpanObserver.LeakSpanClosed;
   end;
 end;
 
@@ -1632,7 +1765,11 @@ begin
   if Supports(test, ITestExecute, testExecute) then
   begin
     BeginLeakSpan;
-    FCurrentTestName := test.Name;
+    //The runner's memory: a case's name is built on request, and it is released only after the span's last reading
+    //when there is no TearDown.
+    BeginRunnerAllocation;
+    TakeCurrentTestName(test);
+    EndRunnerAllocation;
     try
       //Loggers run inside the leak span; what they keep, net of what they free, is the runner's memory, not the
       //test's (see FLoggerCallbackAllocated).
@@ -1691,7 +1828,12 @@ begin
       ClearLogMessages;
       EndRunnerAllocation;
     finally
+      //Released in a bracket too: with a TearDown this falls inside the span, which then nets nothing for the name,
+      //and the +name bracket above alone would be subtracted from the test ( a case's leak up to the name's size
+      //read as a Pass ).  Without one it falls after the span's last reading, outside it.
+      BeginRunnerAllocation;
       FCurrentTestName := '';
+      EndRunnerAllocation;
     end;
   end
   else
@@ -1733,6 +1875,9 @@ begin
     FRunnerAllocated := 0;
     FLoggerCallbackAllocated := 0;
     FRunnerAllocationDepth := 0;
+    FBracketCount := 0;
+    FBracketNoteCount := 0;
+    FBracketNotesDropped := 0;
     FLeakSpanMonitor := TDUnitXServiceLocator.DefaultContainer.Resolve<IMemoryLeakMonitor>();
     if (FLeakSpanMonitor = memoryAllocationProvider) or (FLeakSpanMonitor = FRunnerAllocationMonitor) then
       FLeakSpanMonitor := nil;
@@ -1796,11 +1941,15 @@ begin
         end;
 
       FRunnerAllocationMonitor := nil;
+      //The span's last reading is taken: what is still alive from here on is what the leak check judges.
+      CloseLeakSpanObserver;
       if (testResult.ResultType = TTestResultType.Pass) then
         if (not CheckMemoryAllocations(test, memoryAllocationResult, memoryAllocationProvider)) then
           testResult := memoryAllocationResult;
     finally
       FRunnerAllocationMonitor := nil;
+      CloseLeakSpanObserver;
+      FLeakSpanObserver := nil;
       FLeakSpanMonitor := nil;
       FLeakSpanStarted := False;
       RecordResult(context, threadId, fixtureResult, testResult);
@@ -2051,6 +2200,20 @@ begin
   begin
     FRunnerAllocationMonitor.PostTest;
     allocated := FRunnerAllocationMonitor.TestMemoryAllocated;
+    //Noted for the leak message, in a fixed array: nothing is allocated inside the span.
+    Inc(FBracketCount);
+    if allocated <> 0 then
+    begin
+      if FBracketNoteCount < MAX_BRACKET_NOTES then
+      begin
+        FBracketNoteNumber[FBracketNoteCount] := FBracketCount;
+        FBracketNoteDelta[FBracketNoteCount] := allocated;
+        FBracketNoteLogger[FBracketNoteCount] := isLoggerCallback;
+        Inc(FBracketNoteCount);
+      end
+      else
+        Inc(FBracketNotesDropped);
+    end;
     if isLoggerCallback then
       Inc(FLoggerCallbackAllocated, allocated)
     else
@@ -2064,13 +2227,31 @@ begin
   begin
     FLeakSpanStarted := True;
     FLeakSpanMonitor.PreTest;
+    //Only the brackets between the baseline and the latest reading are memory the span measured.
+    FSpanRunnerStart := FRunnerAllocated;
+    FSpanRunnerEnd := FRunnerAllocated;
+    FSpanLoggerStart := FLoggerCallbackAllocated;
+    FSpanLoggerEnd := FLoggerCallbackAllocated;
+    FSpanFirstBracket := FBracketCount;
+    FSpanLastBracket := FBracketCount;
+    //After the baseline, so what the observer does on opening is not measured.
+    if Supports(FLeakSpanMonitor, ILeakSpanObserver, FLeakSpanObserver) then
+    begin
+      FLeakSpanObserverOpen := True;
+      FLeakSpanObserver.LeakSpanOpened;
+    end;
   end;
 end;
 
 procedure TDUnitXTestRunner.ExtendLeakSpan;
 begin
   if FLeakSpanStarted then
+  begin
     FLeakSpanMonitor.PostTest;
+    FSpanRunnerEnd := FRunnerAllocated;
+    FSpanLoggerEnd := FLoggerCallbackAllocated;
+    FSpanLastBracket := FBracketCount;
+  end;
 end;
 
 procedure TDUnitXTestRunner.ClearLogMessages;

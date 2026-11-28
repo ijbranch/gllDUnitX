@@ -1643,6 +1643,24 @@ type
     function GetReport : string;
   end;
 
+  /// <summary>
+  ///   Told when a test's whole-span leak measurement opens and closes, and when that test is reported as leaking.
+  ///   The runner asks its span monitor for it ( GITLAK, 2026-11-29: the opt-in allocation trace of
+  ///   <c>GllDUnitX.LeakTrace</c> records between the two calls and writes its report on the third ).
+  /// </summary>
+  ILeakSpanObserver = interface
+    ['{6F0B1C8E-3D52-4B7A-9E41-2C7D8A5F0B93}']
+    /// <summary>The span's baseline has been taken; must not allocate memory it keeps.</summary>
+    procedure LeakSpanOpened;
+    /// <summary>The span's last reading has been taken, before the leak check; must not allocate memory it keeps.</summary>
+    procedure LeakSpanClosed;
+    /// <summary>The test was reported as leaking, after the span closed; may allocate.</summary>
+    /// <param name="test">The leaking test.</param>
+    /// <param name="message">The memory-leak result's message.</param>
+    /// <param name="leakedBytes">The bytes reported as leaked.</param>
+    procedure LeakReported(const test : ITestInfo; const message : string; const leakedBytes : Int64);
+  end;
+
 const
   /// <summary>Process exit code for a run in which every test passed.</summary>
   EXIT_OK           = 0;

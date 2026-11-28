@@ -78,8 +78,8 @@
     <PropertyGroup Condition="'$(Cfg_1_Win64)'!=''">
         <VerInfo_AutoIncVersion>true</VerInfo_AutoIncVersion>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
-        <VerInfo_Build>341</VerInfo_Build>
-        <VerInfo_Keys>CompanyName=;FileDescription=DUnitXTest_D13;FileVersion=1.0.0.341;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=DUnitXTest_D13;ProductVersion=1.0.0.341;Comments=</VerInfo_Keys>
+        <VerInfo_Build>365</VerInfo_Build>
+        <VerInfo_Keys>CompanyName=;FileDescription=DUnitXTest_D13;FileVersion=1.0.0.365;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=DUnitXTest_D13;ProductVersion=1.0.0.365;Comments=</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
         <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
@@ -120,6 +120,10 @@
         <DCCReference Include="DUnitX.Tests.Loggers.GUI.VCL.pas"/>
         <DCCReference Include="..\Source\Gll\GllDUnitX.RtlTaskCaches.pas"/>
         <DCCReference Include="GllDUnitX.Tests.RtlTaskCaches.pas"/>
+        <DCCReference Include="..\Source\Gll\GllDUnitX.HeapReading.pas"/>
+        <DCCReference Include="GllDUnitX.Tests.HeapReading.pas"/>
+        <DCCReference Include="..\Source\Gll\GllDUnitX.LeakTrace.pas"/>
+        <DCCReference Include="GllDUnitX.Tests.LeakTrace.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

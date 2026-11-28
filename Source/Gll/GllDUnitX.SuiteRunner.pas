@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-10-31 09:30:00 (UTC+11:00 DST)
+  File last update : 2026-11-29 12:00:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -83,7 +83,9 @@ type
 ///   Runs the suite: turns FastMM5's message boxes off ( a dialog would hang an unattended run ), checks the command
 ///   line, pins the RTL thread pool, runs the warm-up pass, registers the FastMM5
 ///   leak monitor, runs the measured pass with the console and NUnit XML loggers, confirms the leaks it flagged, and
-///   prints the warm-up failures and any settle-limit hits.
+///   prints the warm-up failures, any settle-limit hits and unsteady readings ( checked only with <c>--leak-steady</c> ),
+///   and the leak-trace file when <c>--leak-trace[:file]</c> was given ( <c>GllDUnitX.LeakTrace</c>, for the measured
+///   pass and the confirm step ).
 /// </summary>
 /// <param name="AOptions">How to run it; see <see cref="TGllSuiteOptions"/>.</param>
 /// <returns>
@@ -100,8 +102,14 @@ function RunGllSuite( const AOptions: TGllSuiteOptions ): Integer;
 implementation
 
 uses
-  FastMM5, DUnitX.Loggers.Console, DUnitX.Loggers.Xml.NUnit, DUnitX.Exceptions,
-  GllDUnitX.LeakMonitor, GllDUnitX.LeakConfirm;
+  FastMM5, DUnitX.Loggers.Console, DUnitX.Loggers.Xml.NUnit, DUnitX.Exceptions, DUnitX.CommandLine.Options,
+  GllDUnitX.LeakMonitor, GllDUnitX.LeakConfirm, GllDUnitX.HeapReading, GllDUnitX.LeakTrace;
+
+var
+  /// <summary>Whether <c>--leak-trace</c> was given.</summary>
+  GLeakTraceOn: Boolean = False;
+  /// <summary>The <c>--leak-trace</c> file; empty for the default ( <c>DefaultLeakTraceFile</c> ).</summary>
+  GLeakTraceFile: string;
 
 class function TGllSuiteOptions.Defaults: TGllSuiteOptions;
 begin
@@ -167,24 +175,37 @@ begin
     lWarmRunner     := nil;
   end;
 
-  // Measured pass
+  // Measured pass, and the confirm step's re-runs, traced when --leak-trace was given
   RegisterFastMM5LeakMonitor;
+  var sTraceFile    := GLeakTraceFile;
+  if GLeakTraceOn then
+  begin
+    if sTraceFile = '' then sTraceFile := DefaultLeakTraceFile;
+    EnableFastMM5LeakTrace( sTraceFile );
+  end;
   var sXmlFile      := ResolveXmlFile( AOptions );
   var lResults: IRunResults;
-  begin
-    var lRunner     := NewRunner( AOptions );
-    lRunner.AddLogger( TDUnitXConsoleLogger.Create( True ) );
-    lRunner.AddLogger( TDUnitXXMLNUnitFileLogger.Create( sXmlFile ) );
-    lResults        := lRunner.Execute;
-    // The runner holds the XML logger, which keeps the file open until both are released; ConfirmLeaks rewrites it
-    lRunner         := nil;
-  end;
-
-  var iConfirmedLeaks := ConfirmLeaks( lResults, sXmlFile,
-    function: ITestRunner
+  var iConfirmedLeaks: Integer;
+  var bTraceRemoved: Boolean;
+  try
     begin
-      Result        := NewRunner( AOptions );
-    end );
+      var lRunner   := NewRunner( AOptions );
+      lRunner.AddLogger( TDUnitXConsoleLogger.Create( True ) );
+      lRunner.AddLogger( TDUnitXXMLNUnitFileLogger.Create( sXmlFile ) );
+      lResults      := lRunner.Execute;
+      // The runner holds the XML logger, which keeps the file open until both are released; ConfirmLeaks rewrites it
+      lRunner       := nil;
+    end;
+
+    iConfirmedLeaks := ConfirmLeaks( lResults, sXmlFile,
+      function: ITestRunner
+      begin
+        Result      := NewRunner( AOptions );
+      end );
+  finally
+    // Never raises, so it cannot mask an exception from the run
+    bTraceRemoved   := DisableLeakTrace;
+  end;
 
   if lResults.TestCount = 0 then
     Result          := 250
@@ -195,10 +216,35 @@ begin
     Result          := lResults.FailureCount + lResults.ErrorCount + iWarmFailures + iConfirmedLeaks;
   System.ExitCode   := Result;
 
-  // A measurement that waited out the settle limit measured work still in progress, and cost 2 s: say so
-  if SettleLimitHits > 0 then
-    System.Writeln( Format( 'Settle limit  : %d measurement(s) waited %d ms with work still pending',
-      [ SettleLimitHits, SETTLE_LIMIT_MS ] ) );
+  // Measurements that waited out the settle limit, or saw another thread change the heap under them: say so
+  for var sNote in MeasurementNotes( SettleLimitHits, SETTLE_LIMIT_MS, UnsteadyReadings ) do System.Writeln( sNote );
+  if GLeakTraceOn then
+  begin
+    System.Writeln( 'Leak trace    : ' + sTraceFile );
+    if LeakTraceReportFailures > 0 then
+      System.Writeln( Format( 'Leak trace    : %d report(s) could not be written ( %s )',
+        [ LeakTraceReportFailures, LeakTraceLastReportError ] ) );
+    if not bTraceRemoved then
+      System.Writeln( 'Leak trace    : left installed, recording off: another memory manager was installed over it' );
+  end;
 end;
+
+initialization
+  // --leak-trace[:file]: off unless given, so a run without it installs nothing
+  TOptionsRegistry.RegisterOption<string>( 'leak-trace', '',
+    'Write the allocations still alive in each leaking test, with their call stacks, to a file ' +
+    '( default <exe>-leaktrace.txt )',
+    procedure( AValue: string )
+    begin
+      GLeakTraceOn  := True;
+      GLeakTraceFile := AValue;
+    end ).HasValue := False;
+  // --leak-steady: off unless given, because each reading then walks the heap twice ( +48% to +98% measured )
+  TOptionsRegistry.RegisterOption<Boolean>( 'leak-steady', '',
+    'Read the heap twice per leak measurement and retry when another thread changed it in between ( slower )',
+    procedure( AValue: Boolean )
+    begin
+      SteadyHeapChecks := AValue;
+    end ).HasValue := False;
 
 end.
