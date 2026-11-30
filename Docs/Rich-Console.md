@@ -4,8 +4,10 @@
 > requires `VSoft.AnsiConsoleR` from our fork `D:\gllAnsiConsole` ( itself on our `D:\gllSystemConsole` ), not
 > the DPM package; Delphi 13, Win32 and Win64 only.  `RunGllSuite` uses it when stdout is a console ( option
 > `--console:auto|rich|plain` ), and pauses its ticker while each test's leak readings are taken, through
-> `SetLiveDisplayHooks` and the logger's `PauseLive` / `ResumeLive` ( fork additions ): see `Help.md`.  The
-> upstream text below is kept unchanged.
+> `SetLiveDisplayHooks` and the logger's `PauseLive` / `ResumeLive` ( fork additions ): see `Help.md`.  Since
+> 1.7.6 it also sets the fork property `LeaksAwaitConfirmation`, so a summary whose only problems are leaks reads
+> `? LEAKS TO CONFIRM` rather than `FAILED` until the confirm step has decided them.  The upstream text below is
+> kept unchanged.
 
 ## Purpose
 

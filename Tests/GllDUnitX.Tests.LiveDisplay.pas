@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-11-30 20:30:00 (UTC+11:00 DST)
+  File last update : 2026-12-01 03:40:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -118,10 +118,33 @@ type
     procedure TestPausedTickerWritesNothing;
   end;
 
+  /// <summary>
+  ///   Tests of the run's verdict when a confirm step decides the flagged leaks after the loggers have finished: the
+  ///   rich logger's summary line and <c>RunGllSuite</c>'s closing line.
+  /// </summary>
+  [TestFixture]
+  TTestRunVerdict = class
+  public
+    /// <summary>
+    ///   Proves that with <c>LeaksAwaitConfirmation</c> a run whose only problems are leaks reads LEAKS TO CONFIRM, not
+    ///   FAILED ( a GITLAKLib run whose 8 flagged leaks were all cleared, exit 0, ended on a red FAILED ), while a
+    ///   failure or error still reads FAILED, leaks without the option still read FAILED as upstream, and a clean run
+    ///   reads PASSED.
+    /// </summary>
+    [Test]
+    procedure TestLeaksAwaitingConfirmationAreNotAFailure;
+    /// <summary>
+    ///   Proves <c>SuiteResultLine</c> reports PASSED for exit 0 even when leaks were flagged and cleared, NO TESTS for
+    ///   an empty run, and FAILED with the exit code and each non-zero count otherwise.
+    /// </summary>
+    [Test]
+    procedure TestSuiteResultLineFollowsTheExitCode;
+  end;
+
 implementation
 
 uses
-  System.SysUtils, System.Classes, System.SyncObjs, GllDUnitX.LeakMonitor, DUnitX.Loggers.Console.Rich,
+  System.SysUtils, System.Classes, System.SyncObjs, GllDUnitX.LeakMonitor, GllDUnitX.SuiteRunner, DUnitX.Loggers.Console.Rich,
   VSoft.AnsiConsole.Types, VSoft.AnsiConsole.Capabilities, VSoft.AnsiConsole.Console,
   VSoft.AnsiConsole.Rendering.AnsiWriter;
 
@@ -325,8 +348,37 @@ begin
   Assert.IsTrue( lOutput.Writes > iPaused, 'it draws again after ResumeLive' );
 end;
 
+procedure TTestRunVerdict.TestLeaksAwaitingConfirmationAreNotAFailure;
+begin
+  // total, failed, errors, leaks, await confirmation, unicode
+  Assert.AreEqual( '[bold yellow]? LEAKS TO CONFIRM[/]', TDUnitXRichConsoleLogger.VerdictMarkup( 10, 0, 0, 8, True, False ),
+    False, 'leaks only, confirm step to follow' );
+  Assert.AreEqual( '[bold red]x FAILED[/]', TDUnitXRichConsoleLogger.VerdictMarkup( 10, 0, 0, 8, False, False ), False,
+    'leaks only, no confirm step: a failure, as upstream' );
+  Assert.AreEqual( '[bold red]x FAILED[/]', TDUnitXRichConsoleLogger.VerdictMarkup( 10, 1, 0, 8, True, False ), False,
+    'a failure is a failure whatever the leaks' );
+  Assert.AreEqual( '[bold red]x FAILED[/]', TDUnitXRichConsoleLogger.VerdictMarkup( 10, 0, 1, 0, True, False ), False,
+    'an error is a failure' );
+  Assert.AreEqual( '[bold green]+ PASSED[/]', TDUnitXRichConsoleLogger.VerdictMarkup( 10, 0, 0, 0, True, False ), False );
+  Assert.AreEqual( '[bold yellow]- NO TESTS[/]', TDUnitXRichConsoleLogger.VerdictMarkup( 0, 0, 0, 0, True, False ), False );
+end;
+
+procedure TTestRunVerdict.TestSuiteResultLineFollowsTheExitCode;
+begin
+  // test count, failed or errored, warm-up failures, confirmed leaks, exit code
+  Assert.AreEqual( 'Result        : PASSED ( exit 0 )', SuiteResultLine( 4297, 0, 0, 0, 0 ), False,
+    'flagged leaks the confirm step cleared leave exit 0: passed' );
+  Assert.AreEqual( 'Result        : NO TESTS ( exit 250 )', SuiteResultLine( 0, 0, 0, 0, 250 ), False );
+  Assert.AreEqual( 'Result        : FAILED ( exit 1: 1 confirmed leak(s) )', SuiteResultLine( 10, 0, 0, 1, 1 ), False );
+  Assert.AreEqual( 'Result        : FAILED ( exit 2: 2 failed or errored )', SuiteResultLine( 10, 2, 0, 0, 2 ), False,
+    'failures with no leaks at all' );
+  Assert.AreEqual( 'Result        : FAILED ( exit 6: 2 failed or errored, 1 in the warm-up, 3 confirmed leak(s) )',
+    SuiteResultLine( 10, 2, 1, 3, 6 ), False );
+end;
+
 initialization
   TDUnitX.RegisterTestFixture( TTestLiveDisplay );
   TDUnitX.RegisterTestFixture( TTestRichLoggerPause );
+  TDUnitX.RegisterTestFixture( TTestRunVerdict );
 
 end.

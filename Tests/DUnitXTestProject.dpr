@@ -55,6 +55,8 @@ uses
   GllDUnitX.LeakTrace in '..\Source\Gll\GllDUnitX.LeakTrace.pas',
   GllDUnitX.Tests.LeakTrace in 'GllDUnitX.Tests.LeakTrace.pas',
   GllDUnitX.LeakMonitor in '..\Source\Gll\GllDUnitX.LeakMonitor.pas',
+  GllDUnitX.LeakConfirm in '..\Source\Gll\GllDUnitX.LeakConfirm.pas',
+  GllDUnitX.SuiteRunner in '..\Source\Gll\GllDUnitX.SuiteRunner.pas',
   GllDUnitX.Tests.LiveDisplay in 'GllDUnitX.Tests.LiveDisplay.pas';
 
 // Named explicitly: this file is DUnitXTestProject.dpr, but the version resource is generated beside the .dproj as

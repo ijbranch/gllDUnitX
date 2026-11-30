@@ -189,6 +189,8 @@ type
     FPaused : Boolean;
     //gll: when the footer was last drawn ( NowMs ), so ResumeLive keeps to the refresh interval
     FLastDrawMs : Int64;
+    //gll: a step after the run re-checks flagged leaks ( LeaksAwaitConfirmation )
+    FLeaksAwaitConfirmation : Boolean;
     FNameColumnWidth : Integer;
     FCounterColumnWidth : Integer;
     FFormat : TFormatSettings;
@@ -291,7 +293,16 @@ type
     ///  when the refresh interval has passed since the last draw ( so a run of
     ///  very short tests still shows progress without redrawing per test ).
     procedure ResumeLive;
+    ///  gll: the markup of the summary's verdict: NO TESTS, PASSED, FAILED, or,
+    ///  when leaksAwaitConfirmation and leaks are the only problem, LEAKS TO
+    ///  CONFIRM ( a later step decides whether they are real ).
+    class function VerdictMarkup(const total, failed, errors, leaks : Integer; const leaksAwaitConfirmation, unicode : Boolean) : string; static;
 
+    ///  gll: a step after the run re-checks the leaks it flagged ( gllDUnitX's
+    ///  RunGllSuite does ), so a run whose only problems are leaks is not yet
+    ///  a failure: its verdict reads LEAKS TO CONFIRM instead of FAILED.
+    ///  Default False, as upstream.
+    property LeaksAwaitConfirmation : Boolean read FLeaksAwaitConfirmation write FLeaksAwaitConfirmation;
     ///  List every completed fixture (default). When False, only fixtures with
     ///  failures, errors or leaks are listed.
     property ShowPassedFixtures : Boolean read FShowPassedFixtures write FShowPassedFixtures;
@@ -875,6 +886,30 @@ begin
     result := unicodeText
   else
     result := asciiText;
+end;
+
+//gll 2026-12-01: a leak-checked RunGllSuite run drew FAILED for leaks that its confirm step then cleared ( exit 0 )
+class function TDUnitXRichConsoleLogger.VerdictMarkup(const total, failed, errors, leaks : Integer; const leaksAwaitConfirmation, unicode : Boolean) : string;
+
+  function Pick(const unicodeText, asciiText : string) : string;
+  begin
+    if unicode then
+      result := unicodeText
+    else
+      result := asciiText;
+  end;
+
+begin
+  if total = 0 then
+    result := '[bold yellow]' + Pick(GLYPH_SKIP, '-') + ' NO TESTS[/]'
+  else if (failed + errors) > 0 then
+    result := '[bold red]' + Pick(GLYPH_CROSS, 'x') + ' FAILED[/]'
+  else if leaks = 0 then
+    result := '[bold green]' + Pick(GLYPH_CHECK, '+') + ' PASSED[/]'
+  else if leaksAwaitConfirmation then
+    result := '[bold yellow]? LEAKS TO CONFIRM[/]'
+  else
+    result := '[bold red]' + Pick(GLYPH_CROSS, 'x') + ' FAILED[/]';
 end;
 
 function TDUnitXRichConsoleLogger.SlotIndex(const threadId : TThreadID; const create : Boolean) : Integer;
@@ -1703,13 +1738,7 @@ begin
   end;
   EmitBlankLine;
 
-  if total = 0 then
-    line := '[bold yellow]' + Glyph(GLYPH_SKIP, '-') + ' NO TESTS[/]'
-  else if (failed + errors + leaks) = 0 then
-    line := '[bold green]' + Glyph(GLYPH_CHECK, '+') + ' PASSED[/]'
-  else
-    line := '[bold red]' + Glyph(GLYPH_CROSS, 'x') + ' FAILED[/]';
-
+  line := VerdictMarkup(total, failed, errors, leaks, FLeaksAwaitConfirmation, FUnicode);
   line := line + '  ' + CountOf(total, 'test', 'tests');
   line := line + '  [green]' + IntToStr(passed) + ' passed[/]';
   if failed > 0 then

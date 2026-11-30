@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-11-29 12:00:00 (UTC+11:00 DST)
+  File last update : 2026-12-01 03:40:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -98,6 +98,21 @@ type
 ///   pool before calling.  Any other exception propagates to the caller, which should report it and exit 251.
 /// </remarks>
 function RunGllSuite( const AOptions: TGllSuiteOptions ): Integer;
+
+/// <summary>
+///   The last line <see cref="RunGllSuite"/> prints: the run's verdict once the leak confirm step has run, which the
+///   loggers cannot give, as they finish before it.
+/// </summary>
+/// <param name="ATestCount">The tests the measured pass ran.</param>
+/// <param name="AFailedOrErrored">The measured pass's failures plus errors.</param>
+/// <param name="AWarmFailures">The warm-up pass's failures plus errors.</param>
+/// <param name="AConfirmedLeaks">The leaks the confirm step confirmed.</param>
+/// <param name="AExitCode">The exit code <see cref="RunGllSuite"/> returns.</param>
+/// <returns>
+///   <c>Result        : PASSED ( exit 0 )</c>, <c>Result        : NO TESTS ( exit 250 )</c>, or
+///   <c>Result        : FAILED ( exit n: ... )</c> naming each non-zero count.
+/// </returns>
+function SuiteResultLine( const ATestCount, AFailedOrErrored, AWarmFailures, AConfirmedLeaks, AExitCode: Integer ): string;
 
 implementation
 
@@ -256,6 +271,8 @@ begin
       begin
         System.Writeln( 'Measured pass ( leak-checked )' );
         var lRich   := TDUnitXRichConsoleLogger.Create( RichDisplayMode );
+        // The confirm step below decides the flagged leaks, so the logger's summary must not call them a failure
+        lRich.LeaksAwaitConfirmation := True;
         lRunner.AddLogger( lRich ); // the runner's interface reference owns it from here
         // Its ticker redraws from its own thread, which a test's leak readings would count: the leak monitor pauses
         // it from each test's first reading until the span closes ( measured 2026-11-30 on GITLAKLib: 924 leaks
@@ -313,6 +330,25 @@ begin
     if not bTraceRemoved then
       System.Writeln( 'Leak trace    : left installed, recording off: another memory manager was installed over it' );
   end;
+
+  // Last, after the confirm step: the loggers' summaries were written before it decided the flagged leaks
+  System.Writeln( SuiteResultLine( lResults.TestCount, lResults.FailureCount + lResults.ErrorCount, iWarmFailures,
+    iConfirmedLeaks, Result ) );
+end;
+
+function SuiteResultLine( const ATestCount, AFailedOrErrored, AWarmFailures, AConfirmedLeaks, AExitCode: Integer ): string;
+begin
+  if ATestCount = 0 then
+    Exit( Format( 'Result        : NO TESTS ( exit %d )', [ AExitCode ] ) );
+  if AExitCode = 0 then
+    Exit( 'Result        : PASSED ( exit 0 )' );
+
+  var sCounts       := '';
+  if AFailedOrErrored > 0 then sCounts := sCounts + Format( ', %d failed or errored', [ AFailedOrErrored ] );
+  if AWarmFailures > 0 then sCounts := sCounts + Format( ', %d in the warm-up', [ AWarmFailures ] );
+  if AConfirmedLeaks > 0 then sCounts := sCounts + Format( ', %d confirmed leak(s)', [ AConfirmedLeaks ] );
+  if sCounts <> '' then sCounts := ':' + Copy( sCounts, 2, MaxInt ); // ', a, b' -> ': a, b'
+  Result            := Format( 'Result        : FAILED ( exit %d%s )', [ AExitCode, sCounts ] );
 end;
 
 initialization
