@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-11-29 12:00:00 (UTC+11:00 DST)
+  File last update : 2026-12-01 04:30:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -145,6 +145,16 @@ const
   ///   start-up allocations ( its debug name and handle registration ) before the baseline is taken.
   /// </summary>
   MONITOR_STARTUP_MS = 100;
+  /// <summary>
+  ///   Longest a test start waits, in milliseconds, for RTL pool workers being retired to finish retiring ( the RTL's
+  ///   <c>RetirementDelay</c> is 5 s ), so the pool can be grown back before the baseline.
+  /// </summary>
+  RETIREMENT_WAIT_MS = 6000;
+  /// <summary>
+  ///   How often, in milliseconds, the keep-alive thread wakes the RTL pool's monitor thread: under its 500 ms wait,
+  ///   so no wait times out and the monitor never counts down to retiring.
+  /// </summary>
+  MONITOR_KEEP_ALIVE_MS = 250;
   /// <summary>Most checks <see cref="RegisterSettleCheck"/> accepts; a fixed array, so settling allocates nothing.</summary>
   MAX_SETTLE_CHECKS = 8;
 
@@ -170,6 +180,8 @@ var
   ///   ( a later RTL ), which turns the monitor check off rather than guessing.
   /// </summary>
   GMonitorStatusOffset: Integer = -1;
+  /// <summary>The keep-alive thread for the RTL pool's monitor; nil until started, or when RTTI found no wake event.</summary>
+  GMonitorKeepAlive: TThread;
   /// <summary>Stops the live display drawing ( <c>SetLiveDisplayHooks</c> ); nil when none is connected.</summary>
   GDisplayPause: TProc;
   /// <summary>Lets the live display draw again; nil when none is connected.</summary>
@@ -184,6 +196,46 @@ var
   /// <summary>How many of <c>GSettleChecks</c> are in use.</summary>
   GSettleCheckCount: Integer = 0;
 
+type
+  /// <summary>
+  ///   Wakes the RTL pool's monitor thread every <see cref="MONITOR_KEEP_ALIVE_MS"/>, so it never retires.
+  /// </summary>
+  /// <remarks>
+  ///   <c>TThreadPoolMonitor.Execute</c> counts down only on its 500 ms waits that time out and retires after 60 of
+  ///   them ( 30 s ), however busy the pool is; a signalled wait skips the count.  Its replacement was created by
+  ///   whichever task came next, inside a measured test ( GITLAKLib, 2026-12-01: 362 bytes, in the same tests on
+  ///   every run ).  <c>SetEvent</c> allocates nothing ( the event's monitor record is made by the monitor's first wait, before
+  ///   the warm-up ), so this thread adds nothing to a reading.  The monitor still stops at the pool's shutdown, which
+  ///   it checks before its wait.
+  /// </remarks>
+  TRtlMonitorKeepAlive = class( TThread )
+  private
+    /// <summary>The RTL pool's <c>FMonitorThreadWakeEvent</c>.</summary>
+    FWakeEvent: TLightweightEvent;
+  protected
+    /// <summary>Signals the wake event until terminated.</summary>
+    procedure Execute; override;
+  public
+    /// <summary>Starts the thread.</summary>
+    /// <param name="AWakeEvent">The RTL pool's monitor wake event; owned by the pool.</param>
+    constructor Create( const AWakeEvent: TLightweightEvent );
+  end;
+
+constructor TRtlMonitorKeepAlive.Create( const AWakeEvent: TLightweightEvent );
+begin
+  FWakeEvent        := AWakeEvent;
+  inherited Create( False );
+end;
+
+procedure TRtlMonitorKeepAlive.Execute;
+begin
+  while not Terminated do
+  begin
+    Sleep( MONITOR_KEEP_ALIVE_MS );
+    if not Terminated then FWakeEvent.SetEvent;
+  end;
+end;
+
 procedure RegisterSettleCheck( const AIsBusy: TFunc<Boolean> );
 begin
   if GSettleCheckCount >= MAX_SETTLE_CHECKS then
@@ -193,16 +245,75 @@ begin
 end;
 
 /// <summary>
-///   Makes sure the RTL pool's monitor thread is running before a test's baseline is taken.
+///   Makes the RTL pool create the workers it is short of, by giving it more simultaneous work than it has idle workers.
 /// </summary>
 /// <remarks>
-///   The monitor retires after 30 s without a wake-up and the next queued task creates a new one, so its
-///   allocations ( the thread object, its debug name, its handle registration ) landed in whichever concurrent test
-///   ran next, at random.  Restarting it here, before the baseline, keeps those tests leak-checked.  The status is
-///   read directly at <c>GMonitorStatusOffset</c>: bit 0 is <c>TMonitorThreadStat.Created</c>.
+///   <c>QueueWorkItem</c> grows the pool ( <c>GrowWorkerPool</c>, up to <c>MinWorkerThreads</c> at once ) only when
+///   fewer workers are idle than requests are queued; otherwise it wakes an idle one.  One task therefore grew nothing
+///   while any worker survived ( review, 2026-12-01 ).  Each task here waits on a gate, so the ones already taken keep
+///   their workers busy, and the last of <c>AIdle + 1</c> finds none idle; the gate opens once all are queued.
+///   Bounded: a gate that is never opened still releases each task after <see cref=SETTLE_LIMIT_MS/>.
 /// </remarks>
-procedure EnsureRtlPoolMonitor;
+/// <param name="AIdle">The pool's idle workers when the shortfall was seen.</param>
+procedure GrowRtlPool( const AIdle: Integer );
 begin
+  var lGate         := TEvent.Create( nil, True, False, '' );
+  try
+    var lTasks      : TArray<ITask>;
+    SetLength( lTasks, AIdle + 1 );
+    for var i := 0 to High( lTasks ) do
+      lTasks[ i ]   := TTask.Run(
+        procedure
+        begin
+          lGate.WaitFor( SETTLE_LIMIT_MS );
+        end );
+    lGate.SetEvent;
+    // No timeout: the gate is open, so each task returns as soon as it runs, and none may outlive lGate
+    TTask.WaitForAll( lTasks );
+  finally
+    lGate.Free;
+  end;
+end;
+
+/// <summary>
+///   Makes sure the RTL pool has its <see cref="POOL_WORKERS"/> workers and its monitor thread before a test's
+///   baseline is taken.
+/// </summary>
+/// <remarks>
+///   <para>
+///     Workers: the RTL retires a worker after about two minutes idle WHATEVER <c>MinWorkerThreads</c> says (
+///     <c>TQueueWorkerThread.Execute</c> never reads it ), and the next queued task, finding fewer workers than the
+///     minimum, creates all the missing ones at once ( <c>GrowWorkerPool</c> ): on GITLAKLib, 24 workers and 16,896
+///     bytes charged to whichever concurrent test came first after a quiet stretch ( 2026-12-01 ).  A retirement in
+///     progress ( up to <c>RetirementDelay</c>, 5 s ) is waited out, as the worker is still counted until it ends,
+///     and the pool is then grown back here ( <c>GrowRtlPool</c> ); <c>Settle</c>, before the reading, waits for the
+///     new workers to start.
+///   </para>
+///   <para>
+///     Monitor: it retires after 30 s of unsignalled waits and the next queued task creates a new one, so its
+///     allocations ( the thread object, its debug name, its handle registration ) landed in whichever concurrent test
+///     ran next.  The keep-alive thread ( <c>TRtlMonitorKeepAlive</c> ) stops it retiring; restarting it here, before
+///     the baseline, covers an RTL where the keep-alive found no wake event.  The status is read directly at
+///     <c>GMonitorStatusOffset</c>: bit 0 is <c>TMonitorThreadStat.Created</c>.
+///   </para>
+/// </remarks>
+procedure EnsureRtlPool;
+begin
+  // Workers first: growing the pool queues a task, which also restarts a stopped monitor
+  var lRetireWatch  := TStopwatch.StartNew;
+  var bWaited       := False;
+  while ( TThreadPoolStats.Get( TThreadPool.Default ).RetiredWorkerThreadCount > 0 )
+    and ( lRetireWatch.ElapsedMilliseconds < RETIREMENT_WAIT_MS ) do
+  begin
+    bWaited         := True;
+    Sleep( 10 );
+  end;
+  // A retiree leaves the retired count a moment before it leaves the worker count
+  if bWaited then Sleep( 50 );
+  var lStats        := TThreadPoolStats.Get( TThreadPool.Default );
+  if lStats.WorkerThreadCount < lStats.MinLimitWorkerThreadCount then
+    GrowRtlPool( lStats.IdleWorkerThreadCount );
+
   if GMonitorStatusOffset < 0 then Exit;
 
   var pStatus       := PCardinal( PByte( TThreadPool.Default ) + GMonitorStatusOffset );
@@ -541,7 +652,7 @@ procedure TFastMM5LeakMonitor.PreSetup;
 begin
   // Before the first reading, so a live display's redraw cannot land inside the measurement
   QuietDisplay;
-  EnsureRtlPoolMonitor;
+  EnsureRtlPool;
   FPreSetUp := Allocated;
 end;
 
@@ -554,7 +665,7 @@ procedure TFastMM5LeakMonitor.PreTest;
 begin
   // A test with no setup has no PreSetup reading; QuietDisplay acts once per monitor
   QuietDisplay;
-  EnsureRtlPoolMonitor;
+  EnsureRtlPool;
   FPreTest := Allocated;
 end;
 
@@ -612,6 +723,22 @@ begin
     and ( TRttiSetType( lField.FieldType ).ElementType is TRttiEnumerationType )
     and SameText( TRttiEnumerationType( TRttiSetType( lField.FieldType ).ElementType ).GetNames[ 0 ], 'Created' ) then
     GMonitorStatusOffset := lField.Offset;
+
+  // The monitor's wake event, for the keep-alive thread; a later RTL without it keeps the restart-before-baseline only
+  var lWake         := lContext.GetType( TThreadPool ).GetField( 'FMonitorThreadWakeEvent' );
+  if ( GMonitorKeepAlive = nil ) and Assigned( lWake ) and ( lWake.FieldType is TRttiInstanceType )
+    and TRttiInstanceType( lWake.FieldType ).MetaclassType.InheritsFrom( TLightweightEvent ) then
+  begin
+    var lEvent      := TLightweightEvent( PPointer( PByte( TThreadPool.Default ) + lWake.Offset )^ );
+    if Assigned( lEvent ) then
+    begin
+      lEvent.SetEvent;
+      GMonitorKeepAlive := TRtlMonitorKeepAlive.Create( lEvent );
+    end;
+  end;
+
+  // Workers and monitor in place before the warm-up
+  EnsureRtlPool;
 end;
 
 type
@@ -683,5 +810,16 @@ begin
       Result := NewFastMM5LeakMonitor;
     end );
 end;
+
+initialization
+
+finalization
+  // Before System.Threading's finalization frees the pool, and with it the wake event this thread signals
+  if Assigned( GMonitorKeepAlive ) then
+  begin
+    GMonitorKeepAlive.Terminate;
+    GMonitorKeepAlive.WaitFor;
+    FreeAndNil( GMonitorKeepAlive );
+  end;
 
 end.
