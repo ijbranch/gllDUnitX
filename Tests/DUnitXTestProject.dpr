@@ -53,7 +53,9 @@ uses
   GllDUnitX.HeapReading in '..\Source\Gll\GllDUnitX.HeapReading.pas',
   GllDUnitX.Tests.HeapReading in 'GllDUnitX.Tests.HeapReading.pas',
   GllDUnitX.LeakTrace in '..\Source\Gll\GllDUnitX.LeakTrace.pas',
-  GllDUnitX.Tests.LeakTrace in 'GllDUnitX.Tests.LeakTrace.pas';
+  GllDUnitX.Tests.LeakTrace in 'GllDUnitX.Tests.LeakTrace.pas',
+  GllDUnitX.LeakMonitor in '..\Source\Gll\GllDUnitX.LeakMonitor.pas',
+  GllDUnitX.Tests.LiveDisplay in 'GllDUnitX.Tests.LiveDisplay.pas';
 
 // Named explicitly: this file is DUnitXTestProject.dpr, but the version resource is generated beside the .dproj as
 // DUnitXTest_D13.res, so {$R *.res} would look for a DUnitXTestProject.res that does not exist.

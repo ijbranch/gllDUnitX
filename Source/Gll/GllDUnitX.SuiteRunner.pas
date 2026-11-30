@@ -102,14 +102,47 @@ function RunGllSuite( const AOptions: TGllSuiteOptions ): Integer;
 implementation
 
 uses
-  FastMM5, DUnitX.Loggers.Console, DUnitX.Loggers.Xml.NUnit, DUnitX.Exceptions, DUnitX.CommandLine.Options,
-  GllDUnitX.LeakMonitor, GllDUnitX.LeakConfirm, GllDUnitX.HeapReading, GllDUnitX.LeakTrace;
+  Winapi.Windows, FastMM5, DUnitX.Loggers.Console, DUnitX.Loggers.Console.Rich, DUnitX.Loggers.Xml.NUnit,
+  DUnitX.Exceptions, DUnitX.CommandLine.Options, GllDUnitX.LeakMonitor, GllDUnitX.LeakConfirm, GllDUnitX.HeapReading,
+  GllDUnitX.LeakTrace;
 
 var
   /// <summary>Whether <c>--leak-trace</c> was given.</summary>
   GLeakTraceOn: Boolean = False;
   /// <summary>The <c>--leak-trace</c> file; empty for the default ( <c>DefaultLeakTraceFile</c> ).</summary>
   GLeakTraceFile: string;
+  /// <summary>The <c>--console</c> value: <c>auto</c> ( the default ), <c>rich</c> or <c>plain</c>.</summary>
+  GConsoleMode: string = 'auto';
+
+/// <summary>
+///   Whether the passes report through the rich console logger ( a live progress view ) instead of the plain one.
+///   <c>auto</c> chooses it only when standard output is a real console, so a run whose output is captured or
+///   redirected ( <c>test_run</c>, <c>verify_change</c>, a pipe ) writes exactly what it always did.
+/// </summary>
+/// <returns>True for the rich logger.</returns>
+function UseRichConsole: Boolean;
+begin
+  if SameText( GConsoleMode, 'rich' ) then Exit( True );
+  if SameText( GConsoleMode, 'plain' ) then Exit( False );
+  var hOut          := GetStdHandle( STD_OUTPUT_HANDLE );
+  var iMode: DWORD;
+  Result            := ( hOut <> INVALID_HANDLE_VALUE ) and ( hOut <> 0 ) and
+                       ( GetFileType( hOut ) = FILE_TYPE_CHAR ) and GetConsoleMode( hOut, iMode );
+end;
+
+/// <summary>
+///   The rich logger's display mode: <c>--console:rich</c> forces the live view even into redirected output ( its
+///   escape codes included, so a run can be captured with the live display's thread running ); <c>auto</c> lets the
+///   logger choose, which is live in a console that takes ANSI codes.
+/// </summary>
+/// <returns>The mode to create the rich logger with.</returns>
+function RichDisplayMode: TRichConsoleDisplayMode;
+begin
+  if SameText( GConsoleMode, 'rich' ) then
+    Result          := TRichConsoleDisplayMode.Live
+  else
+    Result          := TRichConsoleDisplayMode.Auto;
+end;
 
 class function TGllSuiteOptions.Defaults: TGllSuiteOptions;
 begin
@@ -160,12 +193,41 @@ begin
     end;
   end;
 
-  // Warm-up pass: unmeasured, silent apart from its summary
+  // --console:<mode> is read by CheckCommandLine above, so the choice is made once, here
+  var bRich         := UseRichConsole;
+
+  // Warm-up pass: unmeasured, silent apart from its summary ( or a live view in a console, so a long suite never
+  // looks stalled )
   StartSharedThreadPools;
   var iWarmFailures: Integer;
   begin
     var lWarmRunner := NewRunner( AOptions );
-    var lWarmResults := lWarmRunner.Execute;
+    if bRich then
+    begin
+      System.Writeln( 'Warm-up pass ( unmeasured )' );
+      var lWarmRich := TDUnitXRichConsoleLogger.Create( RichDisplayMode );
+      lWarmRunner.AddLogger( lWarmRich ); // the runner's interface reference owns it from here
+      // Unmeasured, but a test may take its own heap readings ( GITLAKLib's AsyncGuard, FileSearchEngine and UI tests
+      // do ), and the ticker's allocations between them failed TestAsyncGuard_Execute on 2026-11-30: a monitor that
+      // only holds the display quiet through each test, replaced by the FastMM5 monitor below
+      RegisterDisplayQuietMonitor;
+      SetLiveDisplayHooks(
+        procedure
+        begin
+          lWarmRich.PauseLive;
+        end,
+        procedure
+        begin
+          lWarmRich.ResumeLive;
+        end );
+    end;
+    var lWarmResults: IRunResults;
+    try
+      lWarmResults  := lWarmRunner.Execute;
+    finally
+      // Before the runner releases the logger: no monitor may call into it once it is freed
+      SetLiveDisplayHooks( nil, nil );
+    end;
     iWarmFailures   := lWarmResults.FailureCount + lWarmResults.ErrorCount;
     System.Writeln( Format( 'Warm-up pass  : %d tests, %d failed or errored', [ lWarmResults.TestCount, iWarmFailures ] ) );
     for var lResult in lWarmResults.GetAllTestResults do
@@ -190,9 +252,33 @@ begin
   try
     begin
       var lRunner   := NewRunner( AOptions );
-      lRunner.AddLogger( TDUnitXConsoleLogger.Create( True ) );
+      if bRich then
+      begin
+        System.Writeln( 'Measured pass ( leak-checked )' );
+        var lRich   := TDUnitXRichConsoleLogger.Create( RichDisplayMode );
+        lRunner.AddLogger( lRich ); // the runner's interface reference owns it from here
+        // Its ticker redraws from its own thread, which a test's leak readings would count: the leak monitor pauses
+        // it from each test's first reading until the span closes ( measured 2026-11-30 on GITLAKLib: 924 leaks
+        // flagged and 204 confirmed with the ticker free, against 8 and 0 without the logger )
+        SetLiveDisplayHooks(
+          procedure
+          begin
+            lRich.PauseLive;
+          end,
+          procedure
+          begin
+            lRich.ResumeLive;
+          end );
+      end
+      else
+        lRunner.AddLogger( TDUnitXConsoleLogger.Create( True ) );
       lRunner.AddLogger( TDUnitXXMLNUnitFileLogger.Create( sXmlFile ) );
-      lResults      := lRunner.Execute;
+      try
+        lResults    := lRunner.Execute;
+      finally
+        // Before the runner releases the logger: no monitor may call into it once it is freed
+        SetLiveDisplayHooks( nil, nil );
+      end;
       // The runner holds the XML logger, which keeps the file open until both are released; ConfirmLeaks rewrites it
       lRunner       := nil;
     end;
@@ -246,5 +332,15 @@ initialization
     begin
       SteadyHeapChecks := AValue;
     end ).HasValue := False;
+  // --console:auto|rich|plain: auto ( the default ) is the rich live view only when output is a real console
+  TOptionsRegistry.RegisterOption<string>( 'console', '',
+    'Progress display: auto ( a live view in a console, plain output otherwise ), rich ( the live view always, ' +
+    'even into redirected output ) or plain',
+    procedure( AValue: string )
+    begin
+      if not ( SameText( AValue, 'auto' ) or SameText( AValue, 'rich' ) or SameText( AValue, 'plain' ) ) then
+        raise ECommandLineError.Create( '--console must be auto, rich or plain, not "' + AValue + '"' );
+      GConsoleMode  := AValue;
+    end );
 
 end.

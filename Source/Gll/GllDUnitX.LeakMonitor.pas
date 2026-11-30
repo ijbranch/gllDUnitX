@@ -51,7 +51,7 @@ unit GllDUnitX.LeakMonitor;
 interface
 
 uses
-  System.SysUtils;
+  System.SysUtils, DUnitX.TestFramework;
 
 /// <summary>
 ///   Keeps <see cref="POOL_WORKERS"/> workers alive for the whole run in the RTL's <c>TThreadPool.Default</c>, fills
@@ -93,6 +93,41 @@ procedure RegisterFastMM5LeakMonitor;
 /// <exception cref="EFCreateError">The report file could not be created.</exception>
 procedure EnableFastMM5LeakTrace( const AReportFile: string );
 
+/// <summary>
+///   Connects a live display ( a logger that redraws from its own thread ) to the FastMM5 monitor, so it draws
+///   nothing while a test is measured: <c>APause</c> runs before a test's first reading and <c>AResume</c> once its
+///   leak span has closed.  A redraw inside the span would be charged to the test as a leak.  Pass nil for both to
+///   disconnect, before the display is freed.
+/// </summary>
+/// <param name="APause">Stops the display drawing; returns only when a draw in progress has finished.</param>
+/// <param name="AResume">Lets the display draw again.</param>
+procedure SetLiveDisplayHooks( const APause, AResume: TProc );
+
+/// <summary>
+///   How many FastMM5 monitors hold the live display quiet now: each one from its test's first reading until its span
+///   closes or it is freed.  For tests and diagnostics.
+/// </summary>
+/// <returns>The count; 0 when no test is being measured.</returns>
+function LiveDisplayQuietCount: Integer;
+
+/// <summary>A new FastMM5 leak monitor, the one <see cref="RegisterFastMM5LeakMonitor"/> gives DUnitX per test.</summary>
+/// <returns>The monitor; it also supports <c>ILeakSpanObserver</c>.</returns>
+function NewFastMM5LeakMonitor: IMemoryLeakMonitor;
+
+/// <summary>
+///   A new monitor that measures nothing and reports no leak, but holds the live display quiet through each test, as
+///   the FastMM5 monitor does.  The one <see cref="RegisterDisplayQuietMonitor"/> gives DUnitX per test.
+/// </summary>
+/// <returns>The monitor; it also supports <c>ILeakSpanObserver</c>.</returns>
+function NewDisplayQuietMonitor: IMemoryLeakMonitor;
+
+/// <summary>
+///   Registers <see cref="NewDisplayQuietMonitor"/> as DUnitX's per-test memory-leak monitor, for an unmeasured pass
+///   with a live display ( <c>RunGllSuite</c>'s warm-up ): a test that takes its own heap readings would otherwise see
+///   the display's thread allocate between them.  <see cref="RegisterFastMM5LeakMonitor"/> replaces it.
+/// </summary>
+procedure RegisterDisplayQuietMonitor;
+
 const
   /// <summary>
   ///   Workers kept for the whole run by the RTL's <c>TThreadPool.Default</c> ( <c>SetMinWorkerThreads</c>, kept once
@@ -124,8 +159,8 @@ var
 implementation
 
 uses
-  Winapi.Windows, System.Classes, System.Diagnostics, System.Threading, System.Rtti, System.Math,
-  DUnitX.TestFramework, DUnitX.ServiceLocator, FastMM5, GllDUnitX.RtlTaskCaches, GllDUnitX.HeapReading,
+  Winapi.Windows, System.Classes, System.Diagnostics, System.Threading, System.Rtti, System.Math, System.SyncObjs,
+  DUnitX.ServiceLocator, FastMM5, GllDUnitX.RtlTaskCaches, GllDUnitX.HeapReading,
   GllDUnitX.LeakTrace;
 
 var
@@ -135,6 +170,15 @@ var
   ///   ( a later RTL ), which turns the monitor check off rather than guessing.
   /// </summary>
   GMonitorStatusOffset: Integer = -1;
+  /// <summary>Stops the live display drawing ( <c>SetLiveDisplayHooks</c> ); nil when none is connected.</summary>
+  GDisplayPause: TProc;
+  /// <summary>Lets the live display draw again; nil when none is connected.</summary>
+  GDisplayResume: TProc;
+  /// <summary>
+  ///   How many monitors hold the display quiet.  Counted, because DUnitX may release a test's monitor after the next
+  ///   test's monitor has taken its first reading: the display resumes only when none holds it.
+  /// </summary>
+  GDisplayQuietCount: Integer = 0;
   /// <summary>The checks registered with <c>RegisterSettleCheck</c>.</summary>
   GSettleChecks: array[ 0..MAX_SETTLE_CHECKS - 1 ] of TFunc<Boolean>;
   /// <summary>How many of <c>GSettleChecks</c> are in use.</summary>
@@ -224,8 +268,65 @@ begin
 end;
 
 type
+  /// <summary>
+  ///   A per-test monitor's hold on the live display ( <c>SetLiveDisplayHooks</c> ): taken before the test's first
+  ///   reading, given back when its span closes or the monitor is freed, counted across monitors.
+  /// </summary>
+  TDisplayQuietHold = class( TInterfacedObject )
+  private
+    /// <summary>Whether this monitor has quieted the live display ( <c>QuietDisplay</c> ) and not yet released it.</summary>
+    FDisplayQuiet: Boolean;
+  protected
+    /// <summary>Quiets the live display before this test's first reading; once per monitor.</summary>
+    procedure QuietDisplay;
+    /// <summary>Releases the live display this monitor quieted; once per monitor.</summary>
+    procedure ReleaseDisplay;
+  public
+    /// <summary>Releases the live display if the span never closed, so the display cannot stay paused.</summary>
+    destructor Destroy; override;
+  end;
+
+  /// <summary>
+  ///   The warm-up pass's monitor ( <c>RegisterDisplayQuietMonitor</c> ): measures nothing and reports no leak, but
+  ///   holds the live display quiet through each test, as the FastMM5 monitor does, so a test that takes its own heap
+  ///   readings is not disturbed by the display's thread.
+  /// </summary>
+  TDisplayQuietMonitor = class( TDisplayQuietHold, IMemoryLeakMonitor, ILeakSpanObserver )
+  public
+    /// <summary>Quiets the display before the setup.</summary>
+    procedure PreSetup;
+    /// <summary>Nothing to record.</summary>
+    procedure PostSetUp;
+    /// <summary>Quiets the display before the test method, for a test with no setup.</summary>
+    procedure PreTest;
+    /// <summary>Nothing to record.</summary>
+    procedure PostTest;
+    /// <summary>Nothing to record.</summary>
+    procedure PreTearDown;
+    /// <summary>Nothing to record.</summary>
+    procedure PostTearDown;
+    /// <summary>No measurement.</summary>
+    /// <returns>0.</returns>
+    function SetUpMemoryAllocated: Int64;
+    /// <summary>No measurement.</summary>
+    /// <returns>0.</returns>
+    function TestMemoryAllocated: Int64;
+    /// <summary>No measurement.</summary>
+    /// <returns>0.</returns>
+    function TearDownMemoryAllocated: Int64;
+    /// <summary>Nothing to start.</summary>
+    procedure LeakSpanOpened;
+    /// <summary>Releases the display.</summary>
+    procedure LeakSpanClosed;
+    /// <summary>Never called, since nothing leaks here.</summary>
+    /// <param name="test">The leaking test.</param>
+    /// <param name="message">The memory-leak result's message.</param>
+    /// <param name="leakedBytes">The bytes reported as leaked.</param>
+    procedure LeakReported( const test: ITestInfo; const message: string; const leakedBytes: Int64 );
+  end;
+
   /// <summary>Measures the bytes FastMM5 has allocated before and after each setup, test and teardown.</summary>
-  TFastMM5LeakMonitor = class( TInterfacedObject, IMemoryLeakMonitor, ILeakSpanObserver )
+  TFastMM5LeakMonitor = class( TDisplayQuietHold, IMemoryLeakMonitor, ILeakSpanObserver )
   private
     /// <summary>Allocated bytes before the setup.</summary>
     FPreSetUp: Int64;
@@ -315,6 +416,120 @@ procedure TFastMM5LeakMonitor.LeakSpanClosed;
 begin
   FTraceOpen        := False;
   if LeakTraceEnabled then LeakTraceStop;
+  // After the span's last reading: a redraw from here on is outside the measurement
+  ReleaseDisplay;
+end;
+
+destructor TDisplayQuietHold.Destroy;
+begin
+  ReleaseDisplay;
+  inherited;
+end;
+
+procedure TDisplayQuietMonitor.PreSetup;
+begin
+  QuietDisplay;
+end;
+
+procedure TDisplayQuietMonitor.PostSetUp;
+begin
+end;
+
+procedure TDisplayQuietMonitor.PreTest;
+begin
+  QuietDisplay;
+end;
+
+procedure TDisplayQuietMonitor.PostTest;
+begin
+end;
+
+procedure TDisplayQuietMonitor.PreTearDown;
+begin
+end;
+
+procedure TDisplayQuietMonitor.PostTearDown;
+begin
+end;
+
+function TDisplayQuietMonitor.SetUpMemoryAllocated: Int64;
+begin
+  Result            := 0;
+end;
+
+function TDisplayQuietMonitor.TestMemoryAllocated: Int64;
+begin
+  Result            := 0;
+end;
+
+function TDisplayQuietMonitor.TearDownMemoryAllocated: Int64;
+begin
+  Result            := 0;
+end;
+
+procedure TDisplayQuietMonitor.LeakSpanOpened;
+begin
+end;
+
+procedure TDisplayQuietMonitor.LeakSpanClosed;
+begin
+  ReleaseDisplay;
+end;
+
+procedure TDisplayQuietMonitor.LeakReported( const test: ITestInfo; const message: string; const leakedBytes: Int64 );
+begin
+end;
+
+procedure TDisplayQuietHold.QuietDisplay;
+begin
+  if FDisplayQuiet then Exit;
+  FDisplayQuiet     := True;
+  if TInterlocked.Increment( GDisplayQuietCount ) = 1 then
+  begin
+    var lPause      := GDisplayPause;
+    if Assigned( lPause ) then lPause();
+  end;
+end;
+
+procedure TDisplayQuietHold.ReleaseDisplay;
+begin
+  if not FDisplayQuiet then Exit;
+  FDisplayQuiet     := False;
+  if TInterlocked.Decrement( GDisplayQuietCount ) = 0 then
+  begin
+    var lResume     := GDisplayResume;
+    if Assigned( lResume ) then lResume();
+  end;
+end;
+
+procedure SetLiveDisplayHooks( const APause, AResume: TProc );
+begin
+  GDisplayPause     := APause;
+  GDisplayResume    := AResume;
+end;
+
+function LiveDisplayQuietCount: Integer;
+begin
+  Result            := TInterlocked.CompareExchange( GDisplayQuietCount, 0, 0 );
+end;
+
+function NewFastMM5LeakMonitor: IMemoryLeakMonitor;
+begin
+  Result            := TFastMM5LeakMonitor.Create;
+end;
+
+function NewDisplayQuietMonitor: IMemoryLeakMonitor;
+begin
+  Result            := TDisplayQuietMonitor.Create;
+end;
+
+procedure RegisterDisplayQuietMonitor;
+begin
+  TDUnitXServiceLocator.DefaultContainer.RegisterType<IMemoryLeakMonitor>(
+    function: IMemoryLeakMonitor
+    begin
+      Result := NewDisplayQuietMonitor;
+    end );
 end;
 
 procedure TFastMM5LeakMonitor.LeakReported( const test: ITestInfo; const message: string; const leakedBytes: Int64 );
@@ -324,6 +539,8 @@ end;
 
 procedure TFastMM5LeakMonitor.PreSetup;
 begin
+  // Before the first reading, so a live display's redraw cannot land inside the measurement
+  QuietDisplay;
   EnsureRtlPoolMonitor;
   FPreSetUp := Allocated;
 end;
@@ -335,6 +552,8 @@ end;
 
 procedure TFastMM5LeakMonitor.PreTest;
 begin
+  // A test with no setup has no PreSetup reading; QuietDisplay acts once per monitor
+  QuietDisplay;
   EnsureRtlPoolMonitor;
   FPreTest := Allocated;
 end;
@@ -461,7 +680,7 @@ begin
   TDUnitXServiceLocator.DefaultContainer.RegisterType<IMemoryLeakMonitor>(
     function: IMemoryLeakMonitor
     begin
-      Result := TFastMM5LeakMonitor.Create;
+      Result := NewFastMM5LeakMonitor;
     end );
 end;
 

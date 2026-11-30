@@ -46,9 +46,9 @@ Features
 * An extensive Assert class
 * Setup and TearDown per test method and per test fixture
 * Console runner, and a VCL GUI runner
-* An optional rich console logger (`DUnitX.Loggers.Console.Rich`, from upstream): a live view of parallel runs.  It
-  needs the VSoft.AnsiConsole DPM package, so it is not in the packages and is not built or tested in this fork; see
-  [Docs/Rich-Console.md](Docs/Rich-Console.md)
+* A rich console logger (`DUnitX.Loggers.Console.Rich`, from upstream): a live progress view.  In this fork it is in
+  `VSoft.DUnitXWinR`, built against our gllAnsiConsole fork (`VSoft.AnsiConsoleR`), and `RunGllSuite` uses it in a
+  console ( `--console:auto|rich|plain`, see [Help.md](Help.md) ); see [Docs/Rich-Console.md](Docs/Rich-Console.md)
 * XML logging
   * output compatible with NUnit (for CI servers such as [ContinuaCI](https://www.finalbuilder.com/continua-ci))
   * output compatible with JUnit (for [GitLab CI](https://docs.gitlab.com/ee/ci/unit_test_reports.html))

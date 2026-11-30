@@ -1,5 +1,12 @@
 # Rich Console Logger
 
+> **gllDUnitX fork note ( 2026-11-30 ).**  In this fork the unit IS in the `VSoft.DUnitXWinR` package, which
+> requires `VSoft.AnsiConsoleR` from our fork `D:\gllAnsiConsole` ( itself on our `D:\gllSystemConsole` ), not
+> the DPM package; Delphi 13, Win32 and Win64 only.  `RunGllSuite` uses it when stdout is a console ( option
+> `--console:auto|rich|plain` ), and pauses its ticker while each test's leak readings are taken, through
+> `SetLiveDisplayHooks` and the logger's `PauseLive` / `ResumeLive` ( fork additions ): see `Help.md`.  The
+> upstream text below is kept unchanged.
+
 ## Purpose
 
 `TDUnitXRichConsoleLogger` (`Source/DUnitX.Loggers.Console.Rich.pas`) is an

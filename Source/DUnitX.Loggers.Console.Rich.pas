@@ -52,9 +52,6 @@ interface
 
 {$I DUnitX.inc}
 
-{$IF CompilerVersion < 24.0}
-  {$MESSAGE ERROR 'DUnitX.Loggers.Console.Rich needs Delphi XE3 or later, because VSoft.AnsiConsole does not support Delphi XE2.'}
-{$IFEND}
 
 uses
   System.Classes,
@@ -188,6 +185,10 @@ type
     FCursorX : Integer;
     FCursorY : Integer;
     FLastFooterText : string;
+    //gll: the ticker draws nothing while True ( PauseLive / ResumeLive ); held under FLock
+    FPaused : Boolean;
+    //gll: when the footer was last drawn ( NowMs ), so ResumeLive keeps to the refresh interval
+    FLastDrawMs : Int64;
     FNameColumnWidth : Integer;
     FCounterColumnWidth : Integer;
     FFormat : TFormatSettings;
@@ -281,6 +282,16 @@ type
     constructor Create(const console : IAnsiConsole; const displayMode : TRichConsoleDisplayMode = TRichConsoleDisplayMode.Auto); overload;
     destructor Destroy; override;
 
+    ///  gll: stops the ticker drawing until ResumeLive.  Returns only once a
+    ///  redraw in progress has finished, so from then on the logger allocates
+    ///  nothing on its own thread: a leak check's readings around a test stay
+    ///  clean.  Safe to call when paused already, or when not live.
+    procedure PauseLive;
+    ///  gll: lets the ticker draw again, and redraws now on the calling thread
+    ///  when the refresh interval has passed since the last draw ( so a run of
+    ///  very short tests still shows progress without redrawing per test ).
+    procedure ResumeLive;
+
     ///  List every completed fixture (default). When False, only fixtures with
     ///  failures, errors or leaks are listed.
     property ShowPassedFixtures : Boolean read FShowPassedFixtures write FShowPassedFixtures;
@@ -301,9 +312,7 @@ type
 implementation
 
 uses
-  {$IFDEF MSWINDOWS}
   Winapi.Windows,
-  {$ENDIF}
   System.Math,
   System.Generics.Defaults,
   VSoft.AnsiConsole.Types,
@@ -529,7 +538,6 @@ begin
   end;
 end;
 
-{$IFDEF MSWINDOWS}
 const
   RESTORE_CURSOR : AnsiString = #27'[0m'#27'[?25h';
 
@@ -559,14 +567,6 @@ begin
     y := 0;
   end;
 end;
-{$ELSE}
-function GetStdOutCursor(out x, y : Integer) : Boolean;
-begin
-  x := 0;
-  y := 0;
-  result := False;
-end;
-{$ENDIF}
 
 { TEmptyRenderable }
 
@@ -1011,9 +1011,7 @@ begin
   FLive := True;
   FCursorKnown := False;
   WriteControl(HIDE_CURSOR);
-  {$IFDEF MSWINDOWS}
   SetConsoleCtrlHandler(@RestoreCursorOnCtrlC, True);
-  {$ENDIF}
   Redraw(True);
   FTicker := TTickerThread.Create(Self, FRefreshIntervalMs);
 end;
@@ -1055,9 +1053,7 @@ begin
       FFooterHookRef := nil;
       FFooterHook := nil;
       WriteControl(SHOW_CURSOR);
-      {$IFDEF MSWINDOWS}
       SetConsoleCtrlHandler(@RestoreCursorOnCtrlC, False);
-      {$ENDIF}
     end;
   finally
     FLock.Leave;
@@ -1081,7 +1077,7 @@ begin
   try
     FLock.Enter;
     try
-      if FLive then
+      if FLive and not FPaused then
         Redraw(False);
     finally
       FLock.Leave;
@@ -1089,6 +1085,33 @@ begin
   except
     //Stop the ticker. The footer is still redrawn when lines are written.
     result := False;
+  end;
+end;
+
+procedure TDUnitXRichConsoleLogger.PauseLive;
+begin
+  //Taking FLock waits out a Tick that is drawing now.
+  FLock.Enter;
+  try
+    FPaused := True;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TDUnitXRichConsoleLogger.ResumeLive;
+begin
+  try
+    FLock.Enter;
+    try
+      FPaused := False;
+      if FLive and (NowMs - FLastDrawMs >= FRefreshIntervalMs) then
+        Redraw(False);
+    finally
+      FLock.Leave;
+    end;
+  except
+    HandleError;
   end;
 end;
 
@@ -1111,6 +1134,7 @@ begin
     Exit;
   FlushPascalOutput;
   CheckForeignOutput;
+  FLastDrawMs := NowMs;
   UpdateFooter;
   empty := TEmptyRenderable.Create;
   FConsole.Write(empty);
@@ -1565,7 +1589,9 @@ begin
   end;
 
   panel := Widgets.Panel(Widgets.Markup(body));
-  panel := panel.WithHeader('[bold ' + color + ']' + title + '[/] ' + Esc(info.FullName));
+  //GITLAK 2026-11-30: IPanel.WithHeader takes plain text ( drawn in the border's style, never parsed ), so markup
+  //here showed as '[bold red]FAILED[/]'.  The border style below still colours it.
+  panel := panel.WithHeader(title + ' ' + info.FullName);
   panel := panel.WithBorder(TBoxBorderKind.Rounded);
   panel := panel.WithBorderStyle(TAnsiStyle.Parse(color));
   panel := panel.WithExpand(True);

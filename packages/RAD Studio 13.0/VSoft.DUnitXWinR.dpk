@@ -30,7 +30,8 @@
 {$IMPLICITBUILD OFF}
 
 requires
-  rtl;
+  rtl,
+  VSoft.AnsiConsoleR;
 
 contains
   DUnitX.Assert.Ex in '..\..\source\DUnitX.Assert.Ex.pas',
@@ -61,6 +62,7 @@ contains
   DUnitX.InternalDataProvider in '..\..\source\DUnitX.InternalDataProvider.pas',
   DUnitX.InternalInterfaces in '..\..\source\DUnitX.InternalInterfaces.pas',
   DUnitX.Loggers.Console in '..\..\source\DUnitX.Loggers.Console.pas',
+  DUnitX.Loggers.Console.Rich in '..\..\source\DUnitX.Loggers.Console.Rich.pas',
   DUnitX.Loggers.Null in '..\..\source\DUnitX.Loggers.Null.pas',
   DUnitX.Loggers.Text in '..\..\source\DUnitX.Loggers.Text.pas',
   DUnitX.Loggers.XML.JUnit in '..\..\source\DUnitX.Loggers.XML.JUnit.pas',
