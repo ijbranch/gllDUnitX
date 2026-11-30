@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-12-01 04:30:00 (UTC+11:00 DST)
+  File last update : 2026-12-01 06:40:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -182,6 +182,12 @@ var
   GMonitorStatusOffset: Integer = -1;
   /// <summary>The keep-alive thread for the RTL pool's monitor; nil until started, or when RTTI found no wake event.</summary>
   GMonitorKeepAlive: TThread;
+  /// <summary>
+  ///   Whether a test's leak span is open ( <c>LeakSpanOpened</c> to <c>LeakSpanClosed</c> ): <c>EnsureRtlPool</c> does
+  ///   nothing then, as the runner's own bracket readings inside the span call it too, and a pool regrown there was
+  ///   charged to the test ( 2026-12-01 ).
+  /// </summary>
+  GLeakSpanOpen: Boolean;
   /// <summary>Stops the live display drawing ( <c>SetLiveDisplayHooks</c> ); nil when none is connected.</summary>
   GDisplayPause: TProc;
   /// <summary>Lets the live display draw again; nil when none is connected.</summary>
@@ -290,6 +296,11 @@ end;
 ///     new workers to start.
 ///   </para>
 ///   <para>
+///     Not while a test's leak span is open ( <c>GLeakSpanOpen</c> ): the runner's bracket readings inside the span
+///     call <c>PreTest</c> too, and a regrowth there was charged to the test ( 96 bytes, 2026-12-01 ).  The span's own
+///     baseline is taken before it opens, so every test still starts with the pool topped up.
+///   </para>
+///   <para>
 ///     Monitor: it retires after 30 s of unsignalled waits and the next queued task creates a new one, so its
 ///     allocations ( the thread object, its debug name, its handle registration ) landed in whichever concurrent test
 ///     ran next.  The keep-alive thread ( <c>TRtlMonitorKeepAlive</c> ) stops it retiring; restarting it here, before
@@ -299,6 +310,9 @@ end;
 /// </remarks>
 procedure EnsureRtlPool;
 begin
+  // Inside a test's leak span ( a runner bracket's reading ): anything grown here would be charged to the test
+  if GLeakSpanOpen then Exit;
+
   // Workers first: growing the pool queues a task, which also restarts a stopped monitor
   var lRetireWatch  := TStopwatch.StartNew;
   var bWaited       := False;
@@ -516,6 +530,7 @@ end;
 
 procedure TFastMM5LeakMonitor.LeakSpanOpened;
 begin
+  GLeakSpanOpen     := True;
   if LeakTraceEnabled then
   begin
     LeakTraceStart;
@@ -526,6 +541,7 @@ end;
 procedure TFastMM5LeakMonitor.LeakSpanClosed;
 begin
   FTraceOpen        := False;
+  GLeakSpanOpen     := False;
   if LeakTraceEnabled then LeakTraceStop;
   // After the span's last reading: a redraw from here on is outside the measurement
   ReleaseDisplay;
