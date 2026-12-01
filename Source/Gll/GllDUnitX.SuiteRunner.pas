@@ -25,7 +25,7 @@
   Ian Branch - GITLAK Software.
 
   ***************************************************************************
-  File last update : 2026-12-01 03:40:00 (UTC+11:00 DST)
+  File last update : 2026-12-01 13:20:00 (UTC+11:00 DST)
   ***************************************************************************
 *)
 
@@ -117,7 +117,7 @@ function SuiteResultLine( const ATestCount, AFailedOrErrored, AWarmFailures, ACo
 implementation
 
 uses
-  Winapi.Windows, FastMM5, DUnitX.Loggers.Console, DUnitX.Loggers.Console.Rich, DUnitX.Loggers.Xml.NUnit,
+  Winapi.Windows, System.Classes, FastMM5, DUnitX.Loggers.Console, DUnitX.Loggers.Console.Rich, DUnitX.Loggers.Xml.NUnit,
   DUnitX.Exceptions, DUnitX.CommandLine.Options, GllDUnitX.LeakMonitor, GllDUnitX.LeakConfirm, GllDUnitX.HeapReading,
   GllDUnitX.LeakTrace;
 
@@ -187,6 +187,22 @@ begin
   Result.UseRTTI    := True;
   Result.FailsOnNoAsserts := AOptions.FailsOnNoAsserts;
   if Assigned( AOptions.ConfigureRunner ) then AOptions.ConfigureRunner( Result );
+end;
+
+/// <summary>
+///   Runs the calls queued for the main thread until none is left, so they run while every unit is still alive.
+/// </summary>
+/// <remarks>
+///   A queued call may queue another, so it repeats; bounded, so a call that always re-queues itself cannot hold the
+///   run here.  An exception a queued call raises propagates ( <see cref="RunGllSuite"/>'s caller reports it ).
+/// </remarks>
+procedure DrainQueuedCalls;
+const
+  MAX_ROUNDS        = 100;
+begin
+  var iRound        := 0;
+  while ( iRound < MAX_ROUNDS ) and System.Classes.CheckSynchronize( 0 ) do
+    Inc( iRound );
 end;
 
 function RunGllSuite( const AOptions: TGllSuiteOptions ): Integer;
@@ -334,6 +350,13 @@ begin
   // Last, after the confirm step: the loggers' summaries were written before it decided the flagged leaks
   System.Writeln( SuiteResultLine( lResults.TestCount, lResults.FailureCount + lResults.ErrorCount, iWarmFailures,
     iConfirmedLeaks, Result ) );
+
+  // A console runner has no message loop, so a call a test queued ( TThread.Queue / ForceQueue: switching the VCL style
+  // queues the style engine's FreeControlHooks ) waits until something drains the queue.  Left to unit finalization,
+  // it ran after the unit it calls into was finalized: an access violation, shown in a message box nobody could
+  // dismiss, held GITLAKRTLTests alive after its results ( 2026-12-01 ).  Run them now, while every unit is alive, and
+  // last: one that raises then cannot cost the run its exit code or its result line ( review, 2026-12-01 )
+  DrainQueuedCalls;
 end;
 
 function SuiteResultLine( const ATestCount, AFailedOrErrored, AWarmFailures, AConfirmedLeaks, AExitCode: Integer ): string;
