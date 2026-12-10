@@ -36,6 +36,10 @@ What the fork adds or changes
 * **A window-station guard for UI tests** (`Source\Gll\GllDUnitX.Station.pas`, 2026-10-25):
   `RequireInteractiveStation` ignores a test that needs visible, painted windows when the suite runs on a
   non-interactive station ( GITLAKMCP's `test_run` ), instead of letting it pass without having looked.
+* **Worker threads in a test** (`Source\Gll\GllDUnitX.Concurrent.pas`, 2026-12-11): `TConcurrent.Run` /
+  `RunMany` start workers together and wait with a time limit; what a worker raises reaches the test with its
+  class kept, its assertions count for the test, and a hung worker fails the test instead of hanging the suite.
+  See [Help.md](Help.md) §4.
 * **The DPM package id is `GITLAK.DUnitX`**, not `VSoft.DUnitX`, so it cannot shadow upstream in a package feed.
 
 Features

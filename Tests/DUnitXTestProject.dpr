@@ -57,7 +57,9 @@ uses
   GllDUnitX.LeakMonitor in '..\Source\Gll\GllDUnitX.LeakMonitor.pas',
   GllDUnitX.LeakConfirm in '..\Source\Gll\GllDUnitX.LeakConfirm.pas',
   GllDUnitX.SuiteRunner in '..\Source\Gll\GllDUnitX.SuiteRunner.pas',
-  GllDUnitX.Tests.LiveDisplay in 'GllDUnitX.Tests.LiveDisplay.pas';
+  GllDUnitX.Tests.LiveDisplay in 'GllDUnitX.Tests.LiveDisplay.pas',
+  GllDUnitX.Concurrent in '..\Source\Gll\GllDUnitX.Concurrent.pas',
+  GllDUnitX.Tests.Concurrent in 'GllDUnitX.Tests.Concurrent.pas';
 
 // Named explicitly: this file is DUnitXTestProject.dpr, but the version resource is generated beside the .dproj as
 // DUnitXTest_D13.res, so {$R *.res} would look for a DUnitXTestProject.res that does not exist.

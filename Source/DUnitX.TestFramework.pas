@@ -1528,6 +1528,21 @@ type
     /// </returns>
     class function GetAssertCount(const AThreadId : TThreadID) : Cardinal;
     /// <summary>
+    ///   GITLAK ( 2026-12-11 ): adds the assertions counted on one thread to another's count and forgets the first
+    ///   thread's entry, so assertions made in a test's worker threads count for the test ( <c>FailsOnNoAsserts</c> ),
+    ///   and a later thread given the same id starts from zero.  Nothing happens when the threads are the same or the
+    ///   first has made no assertion.  Used by <c>GllDUnitX.Concurrent</c>.
+    /// </summary>
+    /// <param name="AFromThreadId">The thread whose count moves, normally a worker that has finished.</param>
+    /// <param name="AToThreadId">The thread that receives it, normally the test's.</param>
+    class procedure MoveAssertCount(const AFromThreadId, AToThreadId : TThreadID);
+    /// <summary>
+    ///   GITLAK ( 2026-12-11 ): forgets the assertions counted on a thread.  Windows reuses an ended thread's id, so a
+    ///   new worker calls this first, or a count left by an earlier thread with its id would be credited to it.
+    /// </summary>
+    /// <param name="AThreadId">The thread whose count is cleared.</param>
+    class procedure ResetAssertCount(const AThreadId : TThreadID);
+    /// <summary>
     ///   Parses the command-line options and applies them to the <c>Options</c> object, then builds the
     ///   <c>Filter</c>. In a console application it shows the banner unless hidden, and for <c>ShowUsage</c> prints
     ///   the usage and halts with <c>EXIT_OK</c>.
@@ -1810,7 +1825,9 @@ end;
 class constructor TDUnitX.Create;
 begin
   FOptions := TDUnitXOptions.Create;
-  FAssertCounters := TDictionary<TThreadID, Cardinal>.Create(8);
+  // GITLAK ( 2026-12-11 ): room for 64 threads, not 8.  A worker's first assertion adds an entry inside the test's
+  // leak span, and growing the table there allocates memory that outlives the test: a false leak.
+  FAssertCounters := TDictionary<TThreadID, Cardinal>.Create(64);
   FLock := TCriticalSection.Create;
   RegisteredFixtures := TDictionary<TClass, string>.Create;
   //Make sure we have at least a dummy memory leak monitor registered.
@@ -1867,6 +1884,37 @@ begin
   FLock.Enter;
   try
     FAssertCounters.TryGetValue(AThreadId, result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+class procedure TDUnitX.MoveAssertCount(const AFromThreadId, AToThreadId : TThreadID);
+var
+  moved : Cardinal;
+  existing : Cardinal;
+begin
+  if AFromThreadId = AToThreadId then
+    exit;
+  FLock.Enter;
+  try
+    if not FAssertCounters.TryGetValue(AFromThreadId, moved) then
+      exit;
+    FAssertCounters.Remove(AFromThreadId);
+    if FAssertCounters.TryGetValue(AToThreadId, existing) then
+      FAssertCounters.AddOrSetValue(AToThreadId, existing + moved)
+    else
+      FAssertCounters.Add(AToThreadId, moved);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+class procedure TDUnitX.ResetAssertCount(const AThreadId : TThreadID);
+begin
+  FLock.Enter;
+  try
+    FAssertCounters.Remove(AThreadId);
   finally
     FLock.Leave;
   end;

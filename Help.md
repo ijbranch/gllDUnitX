@@ -279,6 +279,38 @@ GITLAKMCP's `test_run` starts suites from its Windows service, so a suite inheri
 
 Add `gllDUnitX\Source\Gll` to the unit search path, as for the suite runner.  It replaced three private `ProcessIdToSessionId` checks ( gllSpell, gllAutomationServer, StyledComponents ).  A test that must PROVE painting rather than skip runs on a hidden `WinSta0` desktop ( `CreateDesktop` + `CreateProcess` with `lpDesktop`; nothing appears on screen ), which is how StyledComponents' paint and monitor tests were proved on 2026-10-25.
 
+### Worker threads in a test: `GllDUnitX.Concurrent` (fork addition, 2026-12-11, 1.8.9)
+
+A worker written by hand in a test loses what it raises: `TThread` keeps the exception in `FatalException`, and a test that never reads it passes or fails for the wrong reason, a failed `Assert` in the worker included.  An unbounded `WaitFor` on a worker that never ends hangs the whole suite.  `TConcurrent` does both jobs once.
+
+```pascal
+uses GllDUnitX.Concurrent;
+
+TConcurrent.Run( [
+  procedure begin LCache.Add( 'a' ); end,
+  procedure begin Assert.IsTrue( LCache.Contains( 'b' ) ); end ], 5000 );
+
+TConcurrent.RunMany( 8,
+  procedure( AIndex: Integer )
+  begin
+    LSlots[ AIndex ] := LQueue.Pop;
+  end );
+```
+
+| Routine | Use |
+|---|---|
+| `Run( AProcs, ATimeoutMS )` | One worker per procedure, all released together by a start gate, waited for up to the limit ( default `DEFAULT_TIMEOUT_MS`, 30 s ) |
+| `Run( AProc, ATimeoutMS )` | One procedure on one worker |
+| `RunMany( ACount, AProc, ATimeoutMS )` | One procedure on `ACount` workers, each passed its number from 0: the usual stress-test shape |
+
+- **What a worker raises reaches the test.**  The first, in worker order, is raised again with its class kept, so a failed assertion is still a failure and an access violation still an error.  Its message starts `Worker 2 of 3: `, plus `( and n other worker(s) raised )` when more than one raised.  An `Assert.Pass` in a worker only ends that worker, and an `Assert.Ignore` is raised only when no worker raised anything else, so neither can hide another worker's failure.
+- **Assertions in workers count for the test.**  DUnitX counts assertions per thread, so a test whose only assertions ran in workers failed `FailsOnNoAsserts`.  `Run` moves each finished worker's count to the calling thread ( `TDUnitX.MoveAssertCount`, new in `DUnitX.TestFramework`, which also forgets the worker's entry ).  Each worker first clears its own count ( `TDUnitX.ResetAssertCount` ), as Windows reuses an ended thread's id.
+- **A time limit, not a hang.**  Workers still running at the limit fail the test with `EWorkersTimedOut` ( an `ETestFailure` ), naming them and, when a finished worker raised, what it raised ( `; first raised: EConvertError: Worker 1 of 2: ...` ): often the reason the others still wait.  A thread cannot be stopped safely from outside, so each is told to `Terminate` and frees itself when it ends.  Until then its thread object and whatever its code holds stay allocated: a test that EXPECTS the timeout releases what the worker waits on and waits for the thread to end ( `TestHungWorkerTimesOut` duplicates the worker's thread handle for this ), or is marked `[IgnoreMemoryLeaks]`.  A worker still running can touch fixture state the TearDown frees: in code that may time out, capture locals, not fixture fields.  The `[MaxTime]` watchdog, which interrupts again every few hundred milliseconds until the test ends, may hit the wait or the clean-up after it: every clean-up step is retried until it completes, and its `ETimedOut` is raised.
+- **`Synchronize` and `Queue` work on the main thread.**  There the wait services them ( `CheckSynchronize` ), where a plain handle wait would deadlock until the limit.  Called on any other thread, nothing services them, so a worker that synchronises waits until the limit and is reported as `EWorkersTimedOut`.
+- **No procedure, a nil one or a count below 1** raises `EArgumentException`: a programming error.
+
+The idea comes from NX Foundry's `RunAsync` ( dalijap/nx-foundry, MIT ), reviewed 2026-12-11; no code was taken.  `RunAsync` never reads `FatalException`, so a failed assertion in its worker is lost, and it counts no worker assertions.  NX Foundry's other features were weighed the same day and not taken: its per-test leak status is never set by its runner ( this fork's FastMM5 monitor does that job ), empty-test detection is `FailsOnNoAsserts`, `AutoPool` is Spring4D's `Shared.Make` and owning collections, and a second, fluent assertion vocabulary ( `Expect` ) beside 27,000 `Assert` tests would cost more in consistency than it gives.
+
 ---
 
 ## 5. The `Assert` class
