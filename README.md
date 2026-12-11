@@ -54,7 +54,8 @@ Features
   `VSoft.DUnitXWinR`, built against our gllAnsiConsole fork (`VSoft.AnsiConsoleR`), and `RunGllSuite` uses it in a
   console ( `--console:auto|rich|plain`, see [Help.md](Help.md) ); see [Docs/Rich-Console.md](Docs/Rich-Console.md)
 * XML logging
-  * output compatible with NUnit (for CI servers such as [ContinuaCI](https://www.finalbuilder.com/continua-ci))
+  * output compatible with NUnit (for CI servers such as [ContinuaCI](https://www.finalbuilder.com/continua-ci)):
+    NUnit 2.x by default, or NUnit 3.x with `TDUnitXXMLNUnitFileLogger.Create(FileName, TDUnitXNUnitFormat.NUnit3)`
   * output compatible with JUnit (for [GitLab CI](https://docs.gitlab.com/ee/ci/unit_test_reports.html))
 * Win32 and Win64
 * Limited backwards compatibility with DUnit test classes

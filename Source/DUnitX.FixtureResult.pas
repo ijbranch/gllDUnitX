@@ -474,7 +474,9 @@ begin
     begin
       fixtureRes := FChildren[0];
 
-      FNameSpace := FNameSpace + '.' + FName;
+      //The child's own namespace: it was already reduced, so it may have collapsed a level of its own.
+      //FNameSpace + '.' + FName dropped that level ( A > B > C > D gave A.B.D, not A.B.C.D ).
+      FNameSpace := fixtureRes.Namespace;
       FName := fixtureRes.Name;
 
       FFixture := fixtureRes.Fixture;

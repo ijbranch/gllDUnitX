@@ -78,8 +78,8 @@
     <PropertyGroup Condition="'$(Cfg_1_Win64)'!=''">
         <VerInfo_AutoIncVersion>true</VerInfo_AutoIncVersion>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
-        <VerInfo_Build>429</VerInfo_Build>
-        <VerInfo_Keys>CompanyName=;FileDescription=DUnitXTest_D13;FileVersion=1.0.0.429;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=DUnitXTest_D13;ProductVersion=1.0.0.429;Comments=</VerInfo_Keys>
+        <VerInfo_Build>433</VerInfo_Build>
+        <VerInfo_Keys>CompanyName=;FileDescription=DUnitXTest_D13;FileVersion=1.0.0.433;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=DUnitXTest_D13;ProductVersion=1.0.0.433;Comments=</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
         <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
@@ -88,8 +88,8 @@
     <PropertyGroup Condition="'$(Cfg_2_Win64)'!=''">
         <VerInfo_AutoIncVersion>true</VerInfo_AutoIncVersion>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
-        <VerInfo_Build>51</VerInfo_Build>
-        <VerInfo_Keys>CompanyName=;FileDescription=DUnitXTest_D13;FileVersion=1.0.0.51;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=DUnitXTest_D13;ProductVersion=1.0.0.51;Comments=</VerInfo_Keys>
+        <VerInfo_Build>53</VerInfo_Build>
+        <VerInfo_Keys>CompanyName=;FileDescription=DUnitXTest_D13;FileVersion=1.0.0.53;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=DUnitXTest_D13;ProductVersion=1.0.0.53;Comments=</VerInfo_Keys>
     </PropertyGroup>
     <ItemGroup>
         <DelphiCompile Include="$(MainSource)">

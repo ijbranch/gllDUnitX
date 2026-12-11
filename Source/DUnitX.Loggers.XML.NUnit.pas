@@ -39,10 +39,20 @@ uses
   DUnitX.Loggers.Null;
 
 type
+{$SCOPEDENUMS ON}
+  /// <summary>The NUnit result file format <c>TDUnitXXMLNUnitLogger</c> writes (upstream #604).</summary>
+  TDUnitXNUnitFormat = (
+    /// <summary>NUnit 2.x: a <c>test-results</c> root, the format the logger has always written; the default.</summary>
+    NUnit2,
+    /// <summary>NUnit 3.x: a <c>test-run</c> root, for tools that read only NUnit 3 results.</summary>
+    NUnit3
+  );
+
   /// <summary>
-  ///   Logger that writes the whole run, once it has finished, as an NUnit 2.x XML results document (UTF-8 with a BOM)
-  ///   to a stream, for CI servers that read NUnit results. Memory leaks are reported as failures, since the NUnit
-  ///   format has no leak outcome.
+  ///   Logger that writes the whole run, once it has finished, as an NUnit XML results document (UTF-8 with a BOM)
+  ///   to a stream, for CI servers that read NUnit results: NUnit 2.x by default, or NUnit 3.x when
+  ///   <c>TDUnitXNUnitFormat.NUnit3</c> is passed to the constructor. Memory leaks are reported as failures, since
+  ///   the NUnit formats have no leak outcome.
   /// </summary>
   TDUnitXXMLNUnitLogger = class(TDUnitXNullLogger)
   private
@@ -54,6 +64,10 @@ type
     FIndent : integer;
     /// <summary>Invariant number formatting (<c>.</c> decimal, <c>,</c> thousands) so times are valid in any locale.</summary>
     FFormatSettings : TFormatSettings;
+    /// <summary>The NUnit format written, fixed at construction.</summary>
+    FNUnitFormat : TDUnitXNUnitFormat;
+    /// <summary>The next NUnit 3.x element id number; restarts at 1000 for each run.</summary>
+    FNUnit3NextId : integer;
   protected
     /// <summary>Increases the indent of following lines by two spaces.</summary>
     procedure Indent;
@@ -64,12 +78,19 @@ type
     procedure WriteXMLLine(const value : string);
 
     /// <summary>
-    ///   Rolls up the namespace fixtures (<c>IFixtureResult.Reduce</c>), then writes the complete document: the
-    ///   <c>test-results</c> root with the run's totals, an assembly <c>test-suite</c>, and every fixture and test.
+    ///   Rolls up the namespace fixtures (<c>IFixtureResult.Reduce</c>), then writes the complete document in the
+    ///   format chosen at construction.
     /// </summary>
     /// <param name="RunResults">The results of the whole run.</param>
     procedure OnTestingEnds(const RunResults : IRunResults); override;
 
+    { NUnit 2.x }
+    /// <summary>
+    ///   Writes the NUnit 2.x document: the <c>test-results</c> root with the run's totals, an assembly
+    ///   <c>test-suite</c>, and every fixture and test.
+    /// </summary>
+    /// <param name="RunResults">The results of the whole run, already rolled up.</param>
+    procedure WriteNUnit2Results(const RunResults : IRunResults);
     /// <summary>Writes a <c>categories</c> element listing each category; writes nothing for an empty list.</summary>
     /// <param name="ACategoryList">The categories of a fixture or test.</param>
     procedure WriteCategoryNodes(const ACategoryList : TList<string>);
@@ -92,6 +113,58 @@ type
     /// <param name="testResult">The test's result.</param>
     procedure WriteTestResult(const testResult : ITestResult);
 
+    { NUnit 3.x }
+    /// <summary>
+    ///   Writes the NUnit 3.x document: the <c>test-run</c> root with the run's counts and times, the command line,
+    ///   an assembly <c>test-suite</c>, and every fixture and test.
+    /// </summary>
+    /// <param name="RunResults">The results of the whole run, already rolled up.</param>
+    procedure WriteNUnit3Results(const RunResults : IRunResults);
+    /// <summary>
+    ///   Writes a fixture as a <c>test-suite</c> element (type <c>TestFixture</c> for a real test class,
+    ///   <c>TestSuite</c> for a namespace), recursing into its tests and child fixtures. A fixture or namespace with
+    ///   no tests anywhere below it is left out, as the NUnit 2.x output leaves it out.
+    /// </summary>
+    /// <param name="fixtureResult">The fixture's results.</param>
+    procedure WriteNUnit3FixtureResult(const fixtureResult : IFixtureResult);
+    /// <summary>
+    ///   Writes a test as a <c>test-case</c> element, with its categories as properties, a <c>failure</c> for a
+    ///   failure, error or leak, or a <c>reason</c> for a skipped test or a passed or warning test with a message.
+    /// </summary>
+    /// <param name="testResult">The test's result.</param>
+    /// <param name="AClassName">The full name of the fixture the test belongs to, written as <c>classname</c>.</param>
+    procedure WriteNUnit3TestResult(const testResult : ITestResult; const AClassName : string);
+    /// <summary>
+    ///   Writes a <c>properties</c> element with a <c>Category</c> property for each category, and a
+    ///   <c>Description</c> property when there is one; writes nothing when there are neither.
+    /// </summary>
+    /// <param name="ACategoryList">The categories of a fixture or test.</param>
+    /// <param name="ADescription">The fixture's description, or empty.</param>
+    procedure WriteNUnit3Properties(const ACategoryList : TList<string>; const ADescription : string = '');
+    /// <summary>
+    ///   Writes an element holding the text in a CDATA section, as <c>message</c>, <c>stack-trace</c> and
+    ///   <c>command-line</c> are written.
+    /// </summary>
+    /// <param name="AElement">The element name.</param>
+    /// <param name="AText">The element's text, unescaped.</param>
+    procedure WriteNUnit3CDataElement(const AElement : string; const AText : string);
+    /// <summary>Writes a <c>reason</c> element holding <paramref name="AMessage"/>.</summary>
+    /// <param name="AMessage">The message to write.</param>
+    procedure WriteNUnit3Reason(const AMessage : string);
+    /// <summary>Writes a <c>failure</c> element holding the message and the stack trace.</summary>
+    /// <param name="AMessage">The failure message.</param>
+    /// <param name="AStackTrace">The stack trace, or empty.</param>
+    procedure WriteNUnit3Failure(const AMessage : string; const AStackTrace : string);
+    /// <summary>
+    ///   Writes the failure or reason NUnit 3.x puts on a suite whose children failed or had warnings; writes
+    ///   nothing for any other result.
+    /// </summary>
+    /// <param name="ASuiteResult">The suite's NUnit 3.x result (<c>Failed</c>, <c>Warning</c>, ...).</param>
+    procedure WriteNUnit3SuiteMessage(const ASuiteResult : string);
+    /// <summary>Returns the next NUnit 3.x element id (<c>0-1000</c>, <c>0-1001</c>, ...).</summary>
+    /// <returns>The id, unique within the document.</returns>
+    function NextNUnit3Id : string;
+
     /// <summary>Formats text with the logger's invariant format settings rather than the user's locale.</summary>
     /// <param name="Format">A <c>Format</c> pattern.</param>
     /// <param name="Args">The arguments for the pattern.</param>
@@ -101,9 +174,14 @@ type
     /// <summary>Creates the logger and writes the UTF-8 BOM to the stream at once.</summary>
     /// <param name="AOutputStream">The stream to write the XML to.</param>
     /// <param name="AOwnsStream">True to free the stream when the logger is destroyed.</param>
-    constructor Create(const AOutputStream : TStream; const AOwnsStream : boolean = false);
+    /// <param name="ANUnitFormat">The NUnit format to write; NUnit 2.x by default.</param>
+    constructor Create(const AOutputStream : TStream; const AOwnsStream : boolean = false;
+      const ANUnitFormat : TDUnitXNUnitFormat = TDUnitXNUnitFormat.NUnit2);
     /// <summary>Frees the output stream when owned.</summary>
     destructor Destroy; override;
+
+    /// <summary>The NUnit format the logger writes, chosen at construction.</summary>
+    property NUnitFormat : TDUnitXNUnitFormat read FNUnitFormat;
   end;
 
   /// <summary>
@@ -118,19 +196,104 @@ type
     ///   The results file; empty means <c>dunitx-results.xml</c> beside the executable. A bare file name is created in
     ///   the current folder.
     /// </param>
+    /// <param name="ANUnitFormat">The NUnit format to write; NUnit 2.x by default.</param>
     /// <exception cref="EFCreateError">The file cannot be created.</exception>
-    constructor Create(const AFilename : string = '');
+    constructor Create(const AFilename : string = ''; const ANUnitFormat : TDUnitXNUnitFormat = TDUnitXNUnitFormat.NUnit2);
   end;
 
 implementation
 
 uses
   DUnitX.Utils.XML,
+  System.DateUtils,
+  System.StrUtils,
   System.TypInfo;
+
+type
+  //The test-case counts NUnit 3.x writes on a test-run and on each test-suite
+  TNUnit3Counts = record
+    Total : integer;
+    Passed : integer;
+    Failed : integer;
+    Warnings : integer;
+    Skipped : integer;
+  end;
+
+const
+  NUNIT3_CHILD_FAILED_MESSAGE = 'One or more child tests had errors';
+  NUNIT3_CHILD_WARNING_MESSAGE = 'One or more child tests had warnings';
+
+procedure AddNUnit3Count(var ACounts : TNUnit3Counts; const AResultType : TTestResultType);
+begin
+  Inc(ACounts.Total);
+  case AResultType of
+    TTestResultType.Pass : Inc(ACounts.Passed);
+    TTestResultType.Ignored : Inc(ACounts.Skipped);
+    TTestResultType.Warning : Inc(ACounts.Warnings);
+  else
+    //Failure, Error and MemoryLeak are all failed tests to NUnit
+    Inc(ACounts.Failed);
+  end;
+end;
+
+//The counts of the fixture's own tests and of all its child fixtures' tests
+procedure CountNUnit3Results(const AFixtureResult : IFixtureResult; var ACounts : TNUnit3Counts);
+var
+  testResult : ITestResult;
+  child : IFixtureResult;
+begin
+  for testResult in AFixtureResult.TestResults do
+    AddNUnit3Count(ACounts, testResult.ResultType);
+  for child in AFixtureResult.Children do
+    CountNUnit3Results(child, ACounts);
+end;
+
+function NUnit3SuiteResult(const ACounts : TNUnit3Counts) : string;
+begin
+  if ACounts.Failed > 0 then
+    Result := 'Failed'
+  else if ACounts.Warnings > 0 then
+    Result := 'Warning'
+  else if (ACounts.Total > 0) and (ACounts.Skipped = ACounts.Total) then
+    Result := 'Skipped'
+  else
+    Result := 'Passed';
+end;
+
+function NUnit3CountAttributes(const ACounts : TNUnit3Counts) : string;
+begin
+  Result := System.SysUtils.Format('total="%d" passed="%d" failed="%d" warnings="%d" inconclusive="0" skipped="%d" asserts="0"',
+    [ACounts.Total, ACounts.Passed, ACounts.Failed, ACounts.Warnings, ACounts.Skipped]);
+end;
+
+//NUnit 3.x writes its times in UTC, as ISO 8601
+function NUnit3DateTime(const ADateTime : TDateTime) : string;
+begin
+  Result := FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"."zzz"Z"', TTimeZone.Local.ToUniversalTime(ADateTime));
+end;
+
+//The start-time and end-time attributes, or none when the times were never recorded
+function NUnit3TimeAttributes(const AStartTime : TDateTime; const AFinishTime : TDateTime) : string;
+begin
+  if (AStartTime = 0) or (AFinishTime = 0) then
+    Result := ''
+  else
+    Result := System.SysUtils.Format('start-time="%s" end-time="%s" ', [NUnit3DateTime(AStartTime), NUnit3DateTime(AFinishTime)]);
+end;
+
+//A top level fixture's namespace is its own name, as TDUnitXTestFixture.GetFullName treats it
+function JoinedFullName(const ANamespace : string; const AName : string) : string;
+begin
+  if (ANamespace = '') or (ANamespace = AName) then
+    Result := AName
+  else
+    Result := ANamespace + '.' + AName;
+end;
 
 { TDUnitXXMLNUnitLogger }
 
-constructor TDUnitXXMLNUnitLogger.Create(const AOutputStream : TStream; const AOwnsStream : boolean = false);
+constructor TDUnitXXMLNUnitLogger.Create(const AOutputStream : TStream; const AOwnsStream : boolean = false;
+  const ANUnitFormat : TDUnitXNUnitFormat = TDUnitXNUnitFormat.NUnit2);
 var
   preamble : TBytes;
 begin
@@ -140,6 +303,7 @@ begin
   FFormatSettings.DecimalSeparator := '.';
   FOutputStream := AOutputStream;
   FOwnsStream := AOwnsStream;
+  FNUnitFormat := ANUnitFormat;
 
   Preamble := TEncoding.UTF8.GetPreamble;
   FOutputStream.WriteBuffer(preamble[0], Length(preamble));
@@ -184,12 +348,6 @@ procedure TDUnitXXMLNUnitLogger.OnTestingEnds(const RunResults : IRunResults);
 
 var
   fixtureRes : IFixtureResult;
-  sExeName : string;
-  sResult : string;
-  sTime : string;
-  sDate : string;
-  sDuration : string;
-  totalTests : integer;
 begin
 
   { first things first, rollup the namespaces.
@@ -201,6 +359,23 @@ begin
     //    LogFixture(fixtureRes,0);
   end;
 
+  case FNUnitFormat of
+    TDUnitXNUnitFormat.NUnit3 : WriteNUnit3Results(RunResults);
+  else
+    WriteNUnit2Results(RunResults);
+  end;
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit2Results(const RunResults : IRunResults);
+var
+  fixtureRes : IFixtureResult;
+  sExeName : string;
+  sResult : string;
+  sTime : string;
+  sDate : string;
+  sDuration : string;
+  totalTests : integer;
+begin
   //NUnit reports the total without the Ignored.
   totalTests := RunResults.TestCount - RunResults.IgnoredCount;
 
@@ -457,9 +632,256 @@ begin
   FOutputStream.Write(bytes[0], Length(bytes));
 end;
 
+{ NUnit 3.x }
+
+function TDUnitXXMLNUnitLogger.NextNUnit3Id : string;
+begin
+  Result := Self.Format('0-%d', [FNUnit3NextId]);
+  Inc(FNUnit3NextId);
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3Results(const RunResults : IRunResults);
+var
+  fixtureRes : IFixtureResult;
+  counts : TNUnit3Counts;
+  sExeName : string;
+  sCommandLine : string;
+  sParam : string;
+  sResult : string;
+  sSite : string;
+  sTimes : string;
+  sDuration : string;
+  i : integer;
+begin
+  counts := Default(TNUnit3Counts);
+  for fixtureRes in RunResults.FixtureResults do
+    CountNUnit3Results(fixtureRes, counts);
+
+  sExeName := ParamStr(0);
+  sCommandLine := sExeName;
+  for i := 1 to ParamCount do
+  begin
+    sParam := ParamStr(i);
+    if Pos(' ', sParam) > 0 then
+      sParam := '"' + sParam + '"';
+    sCommandLine := sCommandLine + ' ' + sParam;
+  end;
+
+  sResult := NUnit3SuiteResult(counts);
+  if (sResult = 'Failed') or (sResult = 'Warning') then
+    sSite := 'site="Child" '
+  else
+    sSite := '';
+  sTimes := NUnit3TimeAttributes(RunResults.StartTime, RunResults.FinishTime);
+  sDuration := Self.Format('%.6f', [RunResults.Duration.TotalSeconds]);
+
+  FIndent := 0;
+  FNUnit3NextId := 1000;
+
+  WriteXMLLine('<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>');
+  WriteXMLLine(Self.Format('<test-run id="0" testcasecount="%d" result="%s" %s %sduration="%s">',
+    [counts.Total, sResult, NUnit3CountAttributes(counts), sTimes, sDuration]));
+  Indent;
+  WriteNUnit3CDataElement('command-line', sCommandLine);
+  WriteXMLLine(Self.Format('<test-suite type="Assembly" id="%s" name="%s" fullname="%s" runstate="Runnable" testcasecount="%d" result="%s" %s%sduration="%s" %s>',
+    [NextNUnit3Id, EscapeForXML(ExtractFileName(sExeName)), EscapeForXML(sExeName), counts.Total, sResult, sSite, sTimes, sDuration,
+    NUnit3CountAttributes(counts)]));
+  Indent;
+  WriteXMLLine('<environment framework-version="DUnitX" culture="en" uiculture="en" />');
+  WriteNUnit3SuiteMessage(sResult);
+  Outdent;
+
+  for fixtureRes in RunResults.FixtureResults do
+    WriteNUnit3FixtureResult(fixtureRes);
+
+  WriteXMLLine('</test-suite>');
+  Outdent;
+  WriteXMLLine('</test-run>');
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3FixtureResult(const fixtureResult : IFixtureResult);
+var
+  counts : TNUnit3Counts;
+  testResult : ITestResult;
+  child : IFixtureResult;
+  isFixture : boolean;
+  sType : string;
+  sFullName : string;
+  sClassName : string;
+  sResult : string;
+  sSite : string;
+begin
+  counts := Default(TNUnit3Counts);
+  CountNUnit3Results(fixtureResult, counts);
+  //A fixture or a namespace without any tests is left out, as the NUnit 2.x output leaves it out
+  if counts.Total = 0 then
+    exit;
+
+  Indent;
+  try
+    //its a real fixture if the class is not TObject, otherwise it's a namespace.
+    isFixture := not fixtureResult.Fixture.TestClass.ClassNameIs('TObject');
+    if isFixture then
+    begin
+      sType := 'TestFixture';
+      sFullName := fixtureResult.Fixture.FullName;
+      sClassName := Self.Format('classname="%s" ', [EscapeForXML(sFullName)]);
+    end
+    else
+    begin
+      sType := 'TestSuite';
+      sFullName := JoinedFullName(fixtureResult.Namespace, fixtureResult.Name);
+      sClassName := '';
+    end;
+
+    sResult := NUnit3SuiteResult(counts);
+    if (sResult = 'Failed') or (sResult = 'Warning') then
+      sSite := 'site="Child" '
+    else
+      sSite := '';
+
+    WriteXMLLine(Self.Format('<test-suite type="%s" id="%s" name="%s" fullname="%s" %srunstate="Runnable" testcasecount="%d" result="%s" %s%sduration="%s" %s>',
+      [sType, NextNUnit3Id, EscapeForXML(fixtureResult.Name), EscapeForXML(sFullName), sClassName, counts.Total, sResult, sSite,
+      NUnit3TimeAttributes(fixtureResult.StartTime, fixtureResult.FinishTime), Self.Format('%.6f', [fixtureResult.Duration.TotalSeconds]),
+      NUnit3CountAttributes(counts)]));
+
+    Indent;
+    if isFixture then
+      WriteNUnit3Properties(fixtureResult.Fixture.Categories, fixtureResult.Fixture.Description);
+    WriteNUnit3SuiteMessage(sResult);
+    Outdent;
+
+    for testResult in fixtureResult.TestResults do
+      WriteNUnit3TestResult(testResult, sFullName);
+
+    for child in fixtureResult.Children do
+      WriteNUnit3FixtureResult(child);
+
+    WriteXMLLine('</test-suite>');
+  finally
+    Outdent;
+  end;
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3TestResult(const testResult : ITestResult; const AClassName : string);
+var
+  sRunState : string;
+  sResult : string;
+  sLabel : string;
+  sMessage : string;
+  hasContent : boolean;
+begin
+  Indent;
+  try
+    sRunState := 'Runnable';
+    sLabel := '';
+    case testResult.ResultType of
+      TTestResultType.Pass :
+        sResult := 'Passed';
+      TTestResultType.Ignored :
+        begin
+          sRunState := 'Ignored';
+          sResult := 'Skipped';
+          sLabel := 'label="Ignored" ';
+        end;
+      TTestResultType.Warning :
+        sResult := 'Warning';
+      TTestResultType.Error :
+        begin
+          sResult := 'Failed';
+          sLabel := 'label="Error" ';
+        end;
+    else
+      //Failure, and MemoryLeak which NUnit doesn't know, so it is written as a failure
+      sResult := 'Failed';
+    end;
+
+    sMessage := testResult.Message;
+    hasContent := (testResult.Test.Categories.Count > 0) or (sResult = 'Failed') or (Trim(sMessage) <> '');
+
+    WriteXMLLine(Self.Format('<test-case id="%s" name="%s" fullname="%s" methodname="%s" classname="%s" runstate="%s" result="%s" %s%sduration="%s" asserts="0"%s>',
+      [NextNUnit3Id, EscapeForXML(testResult.Test.Name), EscapeForXML(testResult.Test.FullName), EscapeForXML(testResult.Test.MethodName),
+      EscapeForXML(AClassName), sRunState, sResult, sLabel, NUnit3TimeAttributes(testResult.StartTime, testResult.FinishTime),
+      Self.Format('%.6f', [testResult.Duration.TotalSeconds]), IfThen(hasContent, '', ' /')]));
+
+    if not hasContent then
+      exit;
+
+    Indent;
+    WriteNUnit3Properties(testResult.Test.Categories);
+    if sResult = 'Failed' then
+      WriteNUnit3Failure(sMessage, testResult.StackTrace)
+    else if Trim(sMessage) <> '' then
+      //A skipped test's reason, and the message of a passed test (Assert.Pass's, or what it logged) or a warning
+      WriteNUnit3Reason(sMessage);
+    Outdent;
+    WriteXMLLine('</test-case>');
+  finally
+    Outdent;
+  end;
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3Properties(const ACategoryList : TList<string>; const ADescription : string = '');
+var
+  sCategory : string;
+begin
+  if ((ACategoryList = nil) or (ACategoryList.Count = 0)) and (ADescription = '') then
+    exit;
+
+  WriteXMLLine('<properties>');
+  Indent;
+  if ADescription <> '' then
+    WriteXMLLine(Self.Format('<property name="Description" value="%s" />', [EscapeForXML(ADescription)]));
+  if ACategoryList <> nil then
+    for sCategory in ACategoryList do
+      WriteXMLLine(Self.Format('<property name="Category" value="%s" />', [EscapeForXML(sCategory)]));
+  Outdent;
+  WriteXMLLine('</properties>');
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3CDataElement(const AElement : string; const AText : string);
+begin
+  //The logger's own Format, with its invariant format settings
+  WriteXMLLine(Self.Format('<%s><![CDATA[%s]]></%s>', [AElement, EscapeForXML(AText, False, True), AElement]));
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3Reason(const AMessage : string);
+begin
+  WriteXMLLine('<reason>');
+  Indent;
+  WriteNUnit3CDataElement('message', AMessage);
+  Outdent;
+  WriteXMLLine('</reason>');
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3Failure(const AMessage : string; const AStackTrace : string);
+begin
+  WriteXMLLine('<failure>');
+  Indent;
+  WriteNUnit3CDataElement('message', AMessage);
+  if AStackTrace <> '' then
+    WriteNUnit3CDataElement('stack-trace', AStackTrace);
+  Outdent;
+  WriteXMLLine('</failure>');
+end;
+
+procedure TDUnitXXMLNUnitLogger.WriteNUnit3SuiteMessage(const ASuiteResult : string);
+begin
+  if ASuiteResult = 'Failed' then
+  begin
+    WriteXMLLine('<failure>');
+    Indent;
+    WriteNUnit3CDataElement('message', NUNIT3_CHILD_FAILED_MESSAGE);
+    Outdent;
+    WriteXMLLine('</failure>');
+  end
+  else if ASuiteResult = 'Warning' then
+    WriteNUnit3Reason(NUNIT3_CHILD_WARNING_MESSAGE);
+end;
+
 { TDUnitXXMLNUnitFileLogger }
 
-constructor TDUnitXXMLNUnitFileLogger.Create(const AFilename : string);
+constructor TDUnitXXMLNUnitFileLogger.Create(const AFilename : string = ''; const ANUnitFormat : TDUnitXNUnitFormat = TDUnitXNUnitFormat.NUnit2);
 var
   sXmlFilename : string;
   fileStream : TFileStream;
@@ -482,7 +904,7 @@ begin
   fileStream := TFileStream.Create(sXmlFilename, fmCreate);
 
   //base class will destroy the stream;
-  inherited Create(fileStream, true);
+  inherited Create(fileStream, true, ANUnitFormat);
 end;
 
 end.
